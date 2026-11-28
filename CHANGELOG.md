@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `scripts/doctor.sh`, `scripts/work-approve.sh`, `scripts/work-reconcile.sh`, and `scripts/work-rotate-key.sh` run the gateway image that is already built. They no longer ask BuildKit to resolve `service:nanobot-upstream` on every `docker compose run`, so they do not print provenance or `Image ... Built`. A missing image is an error that tells the operator to run `./scripts/bootstrap.sh` or `make build`. The command still runs when the gateway container is stopped and the image exists.
 - Connector input and output models are importable classes on `id42_agent.connectors`. `get_execution`, `list_executions`, and approve plus resume work after the process that stored the execution has exited.
 - Doctor's MCP probe expects the work ids `configured_work_ids` reports for the current `.env`, including connector works.
 - A GitHub repository or an Odoo model outside its allow-list is rejected when the execution starts, before `WAITING_APPROVAL`. The connector still checks the list when the call runs.
@@ -13,6 +14,7 @@
 - Odoo works `odoo.write` and `odoo.message.post`. `ID42_WORK_ODOO_MESSAGE_MODELS` selects chatter models and defaults to the write models.
 - GitHub works `github.issue.list`, `github.issue.get`, `github.issue.comment`, `github.label.add`, `github.pull.list`, and `github.pull.get`. Pull comments, unlink, merge, push, and delete stay unregistered.
 - Doctor and bootstrap refuse Docker Compose older than 2.33.0. That is the first release that accepts `additional_contexts: service:nanobot-upstream`. Compose 2.26 fails the build with `stat service:nanobot-upstream`.
+- Doctor and bootstrap refuse Docker Buildx older than 0.17.0, or a missing Buildx plugin. That is the minimum Compose itself demands (`compose build requires buildx 0.17.0 or later`, `buildxMinVersion` in Compose).
 
 ### Changed
 

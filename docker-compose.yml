@@ -15,8 +15,10 @@ x-nanobot: &nanobot
     dockerfile: Dockerfile
     additional_contexts:
       # Built from the upstream Dockerfile. Keep the git pin in sync with NOTICE.
-      # `service:` needs Docker Compose 2.33.0 or newer. 2.26 fails with
-      # `stat service:nanobot-upstream`.
+      # `service:` needs Docker Compose 2.33.0 or newer and Buildx 0.17.0 or
+      # newer. Compose 2.26 fails with `stat service:nanobot-upstream`.
+      # Compose prints `compose build requires buildx 0.17.0 or later` when
+      # Buildx is older. That minimum is buildxMinVersion in Compose.
       upstream: service:nanobot-upstream
     args:
       # Full commit. A branch name is not a pin. Keep in sync with Dockerfile.

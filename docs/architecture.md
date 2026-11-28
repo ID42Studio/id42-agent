@@ -104,7 +104,7 @@ The seed in this repository is copied only while `config.json` is created, and o
 
 ## Health
 
-`GET /health` on `gateway.host`:`gateway.port` returns JSON. HTTP 200 with `ready: true` means the process is up and the websocket channel is running (`nanobot/cli/gateway_runtime.py`). Those listeners stay `8765` (WebUI) and `18790` (health) inside the container. Compose publishes them on `127.0.0.1`. `NANOBOT_WEB_PORT` and `NANOBOT_GATEWAY_PORT` change only the host side. The healthcheck still curls `http://127.0.0.1:18790/health` inside the container. `curl` is installed by the upstream Dockerfile. The image build uses `additional_contexts: service:nanobot-upstream`, which needs Docker Compose 2.33.0 or newer. Compose 2.26 fails with `stat service:nanobot-upstream`.
+`GET /health` on `gateway.host`:`gateway.port` returns JSON. HTTP 200 with `ready: true` means the process is up and the websocket channel is running (`nanobot/cli/gateway_runtime.py`). Those listeners stay `8765` (WebUI) and `18790` (health) inside the container. Compose publishes them on `127.0.0.1`. `NANOBOT_WEB_PORT` and `NANOBOT_GATEWAY_PORT` change only the host side. The healthcheck still curls `http://127.0.0.1:18790/health` inside the container. `curl` is installed by the upstream Dockerfile. The image build uses `additional_contexts: service:nanobot-upstream`, which needs Docker Compose 2.33.0 or newer and Docker Buildx 0.17.0 or newer. Compose 2.26 fails with `stat service:nanobot-upstream`. Compose refuses the build when Buildx is older (`compose build requires buildx 0.17.0 or later`).
 
 ## ID42 Work
 

@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Linux or another host that runs Docker Engine and Docker Compose 2.33.0 or newer. The image build uses `additional_contexts: service:nanobot-upstream`. Compose 2.26 fails that build with `stat service:nanobot-upstream`. Init and doctor refuse an older Compose
+- Linux or another host that runs Docker Engine, Docker Compose 2.33.0 or newer, and Docker Buildx 0.17.0 or newer. The image build uses `additional_contexts: service:nanobot-upstream`. Compose 2.26 fails that build with `stat service:nanobot-upstream`. Compose refuses the build when Buildx is missing or older than 0.17.0 (`compose build requires buildx 0.17.0 or later`). Init and doctor refuse an older Compose or Buildx
 - Python 3.11 or newer on the host, used only by `scripts/bootstrap.sh` and `scripts/doctor.sh`
 - Git available to the Docker daemon (the image build clones the pinned nanobot commit and the pinned id42-work commit)
 - An Ollama server. See [ollama.md](ollama.md) before the first init

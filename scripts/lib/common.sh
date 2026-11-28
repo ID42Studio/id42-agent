@@ -30,6 +30,38 @@ id42_compose() {
   docker compose --env-file "$env_file" "$@"
 }
 
+# Keep in sync with the nanobot-gateway image in docker-compose.yml.
+ID42_GATEWAY_IMAGE=id42-agent-nanobot:0.4.2
+
+# Refuse to continue when the gateway image has not been built.
+# `docker compose run` would otherwise build it, including the
+# service:nanobot-upstream additional context.
+id42_require_gateway_image() {
+  if ! docker info >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! docker image inspect "$ID42_GATEWAY_IMAGE" >/dev/null 2>&1; then
+    id42_die "image ${ID42_GATEWAY_IMAGE} is not built. Run ./scripts/bootstrap.sh or make build first."
+  fi
+}
+
+# One-off gateway container against the image that already exists.
+# The overlay drops build sections so Compose does not ask BuildKit to
+# resolve additional_contexts: service:nanobot-upstream on every run.
+# That resolution prints provenance and "Image ... Built" and takes several
+# seconds even when both images are already present. A missing image is an
+# error. This does not build. The same command works when the gateway is stopped.
+id42_gateway_run() {
+  local env_file=$1
+  local root=$2
+  shift 2
+  id42_require_gateway_image
+  docker compose --env-file "$env_file" \
+    -f "$root/docker-compose.yml" \
+    -f "$root/docker/compose.nobuild.yml" \
+    run --pull never "$@"
+}
+
 # Keep in sync with docker/id42_agent/mcp_host.py DEFAULT_AUTHORITY_KEY.
 ID42_DEFAULT_AUTHORITY_KEY=/var/lib/id42-work/authority.key
 
@@ -74,11 +106,14 @@ id42_gateway_exec() {
   local key_path
   key_path=$(id42_authority_key_path "$env_file")
   # /dev/null so a caller heredoc stays available for the exec below.
-  id42_compose "$env_file" -f "$root/docker-compose.yml" run --rm --no-deps --user 0 \
+  # exec cannot run a shell function, so the second invocation is the raw command.
+  id42_gateway_run "$env_file" "$root" --rm --no-deps --user 0 \
     --entrypoint /bin/sh nanobot-gateway \
     -c 'chmod 700 /var/lib/id42-work 2>/dev/null || true; chown nanobot:nanobot /var/lib/id42-work' \
     </dev/null
-  exec docker compose --env-file "$env_file" -f "$root/docker-compose.yml" run --rm --no-deps -T --user 1000 \
+  exec docker compose --env-file "$env_file" -f "$root/docker-compose.yml" \
+    -f "$root/docker/compose.nobuild.yml" \
+    run --pull never --rm --no-deps -T --user 1000 \
     --entrypoint "$entrypoint" \
     -e "PYTHONPATH=/opt/id42-agent" \
     -e "ID42_WORK_AUTHORITY_KEY_PATH=${key_path}" \

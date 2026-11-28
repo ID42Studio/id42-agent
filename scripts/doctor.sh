@@ -39,6 +39,16 @@ else
   bad "docker compose is not available"
 fi
 
+if docker buildx version >/dev/null 2>&1; then
+  if buildx_version=$(python3 "$CONFIG_PY" buildx-version); then
+    good "docker buildx ${buildx_version} meets the Compose build minimum"
+  else
+    bad "docker buildx is older than 0.17.0 (compose build requires buildx 0.17.0 or later; upgrade: https://github.com/docker/buildx#installing)"
+  fi
+else
+  bad "docker buildx is not available (compose build requires buildx 0.17.0 or later; install: https://github.com/docker/buildx#installing)"
+fi
+
 if [[ ! -f "$ENV_FILE" ]]; then
   bad ".env is missing ($ENV_FILE). Copy .env.example and run make init."
   echo "id42-agent: $failures check(s) failed"
@@ -152,7 +162,7 @@ PY
   fi
 fi
 
-if "${COMPOSE[@]}" run --rm --no-deps --user 0 --entrypoint /bin/sh nanobot-gateway \
+if id42_gateway_run "$ENV_FILE" "$ROOT" --rm --no-deps --user 0 --entrypoint /bin/sh nanobot-gateway \
   -c 'chmod 700 /var/lib/id42-work 2>/dev/null || true; chown nanobot:nanobot /var/lib/id42-work'
 then
   good "id42-work store directory is owned by the gateway user"
@@ -161,7 +171,7 @@ else
 fi
 
 store_out=$(mktemp)
-if "${COMPOSE[@]}" run --rm --no-deps -T --user 1000 \
+if id42_gateway_run "$ENV_FILE" "$ROOT" --rm --no-deps -T --user 1000 \
   --entrypoint /opt/id42-work/venv/bin/python \
   -e "PYTHONPATH=/opt/id42-agent" \
   nanobot-gateway - <<'PY' | tee "$store_out"
@@ -316,7 +326,7 @@ PY
 ) || expected_works=""
 if [[ -z "$expected_works" ]]; then
   bad "could not compute the configured id42-work ids"
-elif "${COMPOSE[@]}" run --rm --no-deps -T --user 1000 \
+elif id42_gateway_run "$ENV_FILE" "$ROOT" --rm --no-deps -T --user 1000 \
   --entrypoint /app/.venv/bin/python \
   -e "ID42_EXPECTED_WORKS=${expected_works}" \
   nanobot-gateway - <"$ROOT/scripts/lib/mcp_probe.py" | tee "$probe_out"
@@ -345,7 +355,7 @@ rm -f "$probe_out"
 
 key_path=$(id42_authority_key_path "$ENV_FILE")
 key_out=$(mktemp)
-if "${COMPOSE[@]}" run --rm --no-deps -T --user 1000 \
+if id42_gateway_run "$ENV_FILE" "$ROOT" --rm --no-deps -T --user 1000 \
   --entrypoint /opt/id42-work/venv/bin/python \
   -e "PYTHONPATH=/opt/id42-agent" \
   -e "ID42_WORK_AUTHORITY_KEY_PATH=${key_path}" \

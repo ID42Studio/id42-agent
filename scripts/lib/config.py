@@ -98,6 +98,15 @@ _ODOO_WRITE_DENYLIST = frozenset(
 # First Compose release that accepts `additional_contexts: service:<name>`.
 # 2.26 treats `service:nanobot-upstream` as a filesystem path.
 _COMPOSE_MINIMUM = (2, 33, 0)
+# Compose build refuses anything older (`compose build requires buildx 0.17.0 or later`).
+# The constant is buildxMinVersion in docker/compose pkg/compose/api_versions.go.
+_BUILDX_MINIMUM = (0, 17, 0)
+_BUILDX_INSTALL = "https://github.com/docker/buildx#installing"
+# A version token, not a git revision. `docker buildx version` prints both.
+_VERSION_TOKEN_RE = re.compile(
+    r"^v?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?$",
+    re.IGNORECASE,
+)
 _DEFAULT_WEB_PORT = 8765
 _DEFAULT_GATEWAY_PORT = 18790
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -1282,6 +1291,70 @@ def compose_version_error(raw: str) -> str | None:
     )
 
 
+def buildx_version_token(raw: str) -> str | None:
+    """Return the version token inside ``docker buildx version`` output.
+
+    Accepts ``0.17.0``, ``v0.17.0-desktop.1``, and a full line such as
+    ``github.com/docker/buildx v0.17.0 5c4a4c7``. A revision hash is ignored.
+    """
+    for token in raw.split():
+        if _VERSION_TOKEN_RE.fullmatch(token):
+            return token
+    return None
+
+
+def buildx_version_error(raw: str) -> str | None:
+    """Error text when Buildx cannot satisfy Compose's build minimum.
+
+    Compose prints ``compose build requires buildx 0.17.0 or later``.
+    """
+    token = buildx_version_token(raw)
+    parsed = parse_compose_version(token) if token else None
+    if parsed is not None and parsed >= _BUILDX_MINIMUM:
+        return None
+    if token is None:
+        shown = raw.strip() or "unknown"
+        return (
+            f"Docker Buildx version {shown!r} is not a version number. "
+            "compose build requires buildx 0.17.0 or later. "
+            f"Install the Docker Buildx plugin: {_BUILDX_INSTALL}"
+        )
+    return (
+        f"Docker Buildx {token} is older than 0.17.0. "
+        "compose build requires buildx 0.17.0 or later. "
+        f"Upgrade the Docker Buildx plugin: {_BUILDX_INSTALL}"
+    )
+
+
+def read_buildx_version(raw: str = "") -> str:
+    """Return a Buildx version token that meets the minimum, or raise."""
+    text = raw.strip()
+    if not text:
+        try:
+            completed = subprocess.run(
+                ["docker", "buildx", "version"],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        except OSError as exc:
+            raise ConfigError(
+                "docker buildx is not available. "
+                + (buildx_version_error("unknown") or "")
+            ) from exc
+        text = completed.stdout.strip()
+        if completed.returncode != 0 or not text:
+            detail = completed.stderr.strip() or "docker buildx version failed"
+            raise ConfigError(f"{detail}. {buildx_version_error(text or 'unknown')}")
+    error = buildx_version_error(text)
+    if error:
+        raise ConfigError(error)
+    token = buildx_version_token(text)
+    if token is None:
+        raise ConfigError(buildx_version_error(text) or "docker buildx version is unknown")
+    return token
+
+
 def read_compose_version(raw: str = "") -> str:
     """Return a Compose version string that meets the minimum, or raise."""
     text = raw.strip()
@@ -1374,6 +1447,9 @@ def _command(argv: list[str]) -> int:
     compose_parser = sub.add_parser("compose-version")
     compose_parser.add_argument("--version", default="")
 
+    buildx_parser = sub.add_parser("buildx-version")
+    buildx_parser.add_argument("--version", default="")
+
     ports_parser = sub.add_parser("host-ports")
     ports_parser.add_argument("--env-file", type=Path, required=True)
 
@@ -1410,6 +1486,8 @@ def _command(argv: list[str]) -> int:
             assert_mcp(args.config, enabled=enabled)
         elif args.command == "compose-version":
             print(read_compose_version(args.version))
+        elif args.command == "buildx-version":
+            print(read_buildx_version(args.version))
         elif args.command == "host-ports":
             web, gateway = configured_host_ports(args.env_file)
             print(f"web={web} gateway={gateway}")
