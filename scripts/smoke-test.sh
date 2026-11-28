@@ -151,6 +151,41 @@ python3 "$CONFIG_PY" compose-version --version 2.33.0 | grep -qx "2.33.0"
 python3 "$CONFIG_PY" compose-version --version "v2.40.1-desktop.1" | grep -qx "v2.40.1-desktop.1"
 echo "OK accepts Compose 2.33.0 and a desktop suffix"
 
+echo "== buildx version =="
+expect_buildx_fail() {
+  local version=$1
+  if python3 "$CONFIG_PY" buildx-version --version "$version" >"$WORKDIR/buildx-out" 2>"$WORKDIR/buildx-err"; then
+    id42_die "Buildx ${version} was accepted"
+  fi
+  if ! grep -q "0.17.0" "$WORKDIR/buildx-err" \
+    || ! grep -q "compose build requires buildx" "$WORKDIR/buildx-err" \
+    || ! grep -q "https://github.com/docker/buildx#installing" "$WORKDIR/buildx-err"; then
+    id42_die "Buildx ${version} error did not name 0.17.0 and the upgrade link"
+  fi
+  echo "OK rejects Buildx ${version}"
+}
+expect_buildx_fail 0.13.1
+expect_buildx_fail 0.16.2
+expect_buildx_fail "v0.16.9-desktop.1"
+expect_buildx_fail "not-a-version"
+expect_buildx_fail "github.com/docker/buildx v0.13.1 5c4a4c7"
+python3 "$CONFIG_PY" buildx-version --version 0.17.0 | grep -qx "0.17.0"
+python3 "$CONFIG_PY" buildx-version --version "v0.23.0-desktop.1" | grep -qx "v0.23.0-desktop.1"
+python3 "$CONFIG_PY" buildx-version --version "github.com/docker/buildx v0.17.0 5c4a4c7" | grep -qx "v0.17.0"
+python3 "$CONFIG_PY" buildx-version --version "github.com/docker/buildx v0.29.1-0.20250101 deadbeef" | grep -qx "v0.29.1-0.20250101"
+echo "OK accepts Buildx 0.17.0, a desktop suffix, and docker buildx version output"
+
+refuse_buildkit_output() {
+  local label=$1
+  shift
+  local file
+  for file in "$@"; do
+    if [[ -f "$file" ]] && grep -E -q 'resolving provenance|Image .+ Built|load build definition|load local bake definitions' "$file"; then
+      id42_die "${label} printed BuildKit output in ${file}"
+    fi
+  done
+}
+
 echo "== host config checks =="
 
 expect_fail() {
@@ -785,6 +820,26 @@ PY
 
 echo "== compose config =="
 COMPOSE_PROJECT_NAME=$PROJECT docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" config >/dev/null
+COMPOSE_PROJECT_NAME=$PROJECT docker compose --env-file "$ENV_FILE" \
+  -f "$ROOT/docker-compose.yml" -f "$ROOT/docker/compose.nobuild.yml" \
+  config --format json >"$WORKDIR/nobuild.json"
+python3 - "$WORKDIR/nobuild.json" <<'PY'
+import json
+import sys
+
+doc = json.load(open(sys.argv[1]))
+services = doc["services"]
+for name in ("nanobot-gateway", "nanobot-upstream"):
+    build = services[name].get("build")
+    if build:
+        raise SystemExit(f"{name} still has a build section: {build!r}")
+gateway = services["nanobot-gateway"]
+if gateway.get("image") != "id42-agent-nanobot:0.4.2":
+    raise SystemExit(f"gateway image is {gateway.get('image')!r}")
+if gateway.get("pull_policy") != "never":
+    raise SystemExit(f"gateway pull_policy is {gateway.get('pull_policy')!r}")
+print("operator overlay drops build and keeps the local image")
+PY
 
 echo "== bootstrap into a scratch project =="
 bootstrap_log=$WORKDIR/bootstrap.log
@@ -1380,6 +1435,7 @@ ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
 sed -i 's/\r$//' "$WORKDIR/wrapper-list.out"
 grep -q "execution_id=${note_id}" "$WORKDIR/wrapper-list.out" \
   || id42_die "work-approve.sh list did not show the note that is still waiting"
+refuse_buildkit_output "work-approve.sh list" "$WORKDIR/wrapper-list.out"
 if grep -q "execution_id=${approve_exec}" "$WORKDIR/wrapper-list.out"; then
   id42_die "work-approve.sh list showed the completed note"
 fi
@@ -1404,6 +1460,7 @@ ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
 sed -i 's/\r$//' "$WORKDIR/wrapper-approve.out"
 grep -q "execution_status=COMPLETED" "$WORKDIR/wrapper-approve.out" \
   || id42_die "work-approve.sh approve did not resume to COMPLETED"
+refuse_buildkit_output "work-approve.sh approve" "$WORKDIR/wrapper-approve.out"
 grep -q "resumed=true" "$WORKDIR/wrapper-approve.out" \
   || id42_die "work-approve.sh approve did not pass --resume"
 probe_cmd execution-status "$wrapper_exec" | tee "$WORKDIR/wrapper-status.out"
@@ -1469,6 +1526,7 @@ grep -qx "verified" "$WORKDIR/authority-verify.out" \
 ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
   "$ROOT/scripts/work-rotate-key.sh" | tee "$WORKDIR/authority-rotate.out"
 sed -i 's/\r$//' "$WORKDIR/authority-rotate.out"
+refuse_buildkit_output "work-rotate-key.sh" "$WORKDIR/authority-rotate.out"
 if grep -q 'id42a1\.' "$WORKDIR/authority-rotate.out"; then
   id42_die "rotation printed an actor credential"
 fi
@@ -1622,6 +1680,7 @@ ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
 sed -i 's/\r$//' "$WORKDIR/reconcile-list.out"
 grep -q "execution_id=${abandon_exec}" "$WORKDIR/reconcile-list.out" \
   || id42_die "work-reconcile.sh list did not show the uncertain note"
+refuse_buildkit_output "work-reconcile.sh list" "$WORKDIR/reconcile-list.out"
 if grep -q "execution_id=${applied_exec}" "$WORKDIR/reconcile-list.out"; then
   id42_die "work-reconcile.sh list showed the reconciled note"
 fi
@@ -1752,6 +1811,7 @@ governed_process_crashes() {
     if grep -q 'id42a1\.' "$file" "$errors"; then
       id42_die "process crash ${name} printed an actor credential"
     fi
+    refuse_buildkit_output "process crash ${name}" "$file" "$errors"
     printf '%s\n' "$file"
   }
 
@@ -1991,6 +2051,12 @@ if ! grep -q "OK: running container binds loopback ports" "$WORKDIR/doctor.out";
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not confirm the security baseline"
 fi
+if ! grep -q "OK: docker buildx " "$WORKDIR/doctor.out" \
+  || ! grep -q "meets the Compose build minimum" "$WORKDIR/doctor.out"; then
+  cat "$WORKDIR/doctor.err" >&2
+  id42_die "doctor did not accept the host Buildx"
+fi
+refuse_buildkit_output "doctor" "$WORKDIR/doctor.out" "$WORKDIR/doctor.err"
 if ! grep -q "OK: id42-work MCP server answered on stdio" "$WORKDIR/doctor.out"; then
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not confirm the id42-work MCP server"
@@ -2234,6 +2300,7 @@ ID42_ENV_FILE=$PG_ENV COMPOSE_PROJECT_NAME=$PG_PROJECT \
   "$ROOT/scripts/work-approve.sh" list | tee "$WORKDIR/pg-approve-list.out"
 sed -i 's/\r$//' "$WORKDIR/pg-approve-list.out"
 scan_secrets "$WORKDIR/pg-approve-list.out"
+refuse_buildkit_output "postgres work-approve.sh list" "$WORKDIR/pg-approve-list.out"
 pg_approval=$(approval_id_for "$WORKDIR/pg-approve-list.out" "$pg_exec") \
   || id42_die "work-approve.sh list did not include the postgres note"
 require_pending_line "$WORKDIR/pg-approve-list.out" "$pg_exec"
@@ -2339,6 +2406,7 @@ grep -qx "postgres-files-ok" "$WORKDIR/pg-files.out" \
 ID42_ENV_FILE=$PG_ENV COMPOSE_PROJECT_NAME=$PG_PROJECT \
   "$ROOT/scripts/doctor.sh" >"$WORKDIR/pg-doctor.out" 2>"$WORKDIR/pg-doctor.err" || true
 scan_secrets "$WORKDIR/pg-doctor.out" "$WORKDIR/pg-doctor.err"
+refuse_buildkit_output "postgres doctor" "$WORKDIR/pg-doctor.out" "$WORKDIR/pg-doctor.err"
 if ! grep -q "OK: id42-work storage backend is postgres" "$WORKDIR/pg-doctor.out"; then
   cat "$WORKDIR/pg-doctor.err" >&2
   id42_die "doctor did not report the postgres backend"

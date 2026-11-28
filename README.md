@@ -39,7 +39,7 @@ Not in this phase: backup/restore or a public API service. Upstream `v0.4.2` rem
 
 ## Requirements
 
-- Docker Engine and Docker Compose 2.33.0 or newer. The image build uses `additional_contexts: service:nanobot-upstream`. Compose 2.26 fails that build with `stat service:nanobot-upstream`. `scripts/doctor.sh` and `scripts/bootstrap.sh` refuse an older Compose
+- Docker Engine, Docker Compose 2.33.0 or newer, and Docker Buildx 0.17.0 or newer. The image build uses `additional_contexts: service:nanobot-upstream`. Compose 2.26 fails that build with `stat service:nanobot-upstream`. Compose refuses the build when Buildx is missing or older than 0.17.0 (`compose build requires buildx 0.17.0 or later`). `scripts/doctor.sh` and `scripts/bootstrap.sh` refuse an older Compose or Buildx
 - Python 3 on the host (the init and doctor scripts)
 - Git (Compose clones the pinned nanobot commit while building)
 - An Ollama server the container can reach, and that is not exposed to the public internet

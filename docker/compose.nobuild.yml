@@ -1,0 +1,13 @@
+# Overlay for operator commands that must not build.
+# `docker compose run` on nanobot-gateway otherwise resolves
+# additional_contexts: service:nanobot-upstream and asks BuildKit to build
+# that image on every invocation. BuildKit then prints provenance and
+# "Image ... Built" even when the image is already present.
+# Dropping the build sections leaves pull_policy: never. A missing image
+# fails instead of being built. scripts/lib/common.sh id42_gateway_run
+# passes this file. bootstrap and `make build` do not.
+services:
+  nanobot-gateway:
+    build: !reset null
+  nanobot-upstream:
+    build: !reset null

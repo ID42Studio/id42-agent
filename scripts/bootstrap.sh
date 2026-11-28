@@ -31,7 +31,9 @@ python3 "$CONFIG_PY" render --env-file "$ENV_FILE" --output "$rendered"
 python3 "$CONFIG_PY" assert-mcp --env-file "$ENV_FILE" --config "$rendered"
 
 # Compose 2.26 treats service:nanobot-upstream as a path and the build fails.
+# Compose also refuses the build when Buildx is missing or older than 0.17.0.
 python3 "$CONFIG_PY" compose-version >/dev/null
+python3 "$CONFIG_PY" buildx-version >/dev/null
 
 echo "Building the pinned nanobot image and installing id42-work (first build fetches upstream and can take several minutes)..."
 id42_compose "$ENV_FILE" -f "$ROOT/docker-compose.yml" build nanobot-upstream nanobot-gateway
