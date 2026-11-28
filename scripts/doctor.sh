@@ -30,7 +30,11 @@ else
 fi
 
 if docker compose version >/dev/null 2>&1; then
-  good "docker compose is available ($(docker compose version --short 2>/dev/null || docker compose version))"
+  if compose_version=$(python3 "$CONFIG_PY" compose-version); then
+    good "docker compose ${compose_version} supports service additional contexts"
+  else
+    bad "docker compose is older than 2.33.0 (service:nanobot-upstream needs 2.33.0 or newer)"
+  fi
 else
   bad "docker compose is not available"
 fi
@@ -41,6 +45,21 @@ if [[ ! -f "$ENV_FILE" ]]; then
   exit 1
 fi
 good ".env exists"
+
+ports_ok=0
+web_port=""
+gateway_port=""
+if host_ports=$(python3 "$CONFIG_PY" host-ports --env-file "$ENV_FILE"); then
+  web_port=${host_ports#web=}
+  web_port=${web_port%% *}
+  gateway_port=${host_ports##*gateway=}
+  export NANOBOT_WEB_PORT="$web_port"
+  export NANOBOT_GATEWAY_PORT="$gateway_port"
+  ports_ok=1
+  good "host ports are web ${web_port} and gateway ${gateway_port}"
+else
+  bad "NANOBOT_WEB_PORT or NANOBOT_GATEWAY_PORT is not a TCP port"
+fi
 
 if ! python3 "$CONFIG_PY" summary --env-file "$ENV_FILE"; then
   bad ".env could not be parsed"
@@ -57,23 +76,31 @@ if ! "${COMPOSE[@]}" config --format json >"$compose_config"; then
   rm -f "$compose_config"
 else
   good "docker compose config accepted the file"
-  if ! python3 - "$compose_config" <<'PY'
+  if [[ "$ports_ok" != "1" ]]; then
+    bad "skipped compose port check because the host ports are unset"
+  elif ! python3 - "$compose_config" "$web_port" "$gateway_port" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1]))
+web_port, gateway_port = sys.argv[2], sys.argv[3]
 services = doc.get("services") or {}
 gateway = services.get("nanobot-gateway") or {}
 ports = gateway.get("ports") or []
+# Container listeners stay 8765 and 18790. The published side is the host port.
+expected = {"8765": web_port, "18790": gateway_port}
 wanted = {"8765/tcp", "18790/tcp"}
 seen = set()
 errors = []
 for item in ports:
-    published = str(item.get("published") or item.get("target") or "")
     target = str(item.get("target") or "")
+    published = str(item.get("published") or "")
     host_ip = item.get("host_ip") or ""
     key = f"{target}/tcp"
     seen.add(key)
     if host_ip not in {"127.0.0.1", "::1"}:
         errors.append(f"published port {published}->{target} is bound to {host_ip or 'all interfaces'}")
+    wanted_host = expected.get(target)
+    if wanted_host is not None and published != wanted_host:
+        errors.append(f"container port {target} is published as {published}, expected {wanted_host}")
 missing = wanted - seen
 extra = seen - wanted
 errors.extend(f"missing published port {name}" for name in sorted(missing))
@@ -81,12 +108,12 @@ errors.extend(f"unexpected published port {name}" for name in sorted(extra))
 if errors:
     print("\n".join(errors), file=sys.stderr)
     sys.exit(1)
-print("compose publishes 8765 and 18790 on loopback only")
+print(f"compose publishes host {web_port} and {gateway_port} on loopback only")
 PY
   then
-    bad "compose port bindings are not loopback-only"
+    bad "compose port bindings are not the configured loopback ports"
   else
-    good "compose publishes 8765 and 18790 on loopback only"
+    good "compose publishes host ${web_port} and ${gateway_port} on loopback only"
   fi
   rm -f "$compose_config"
 fi
@@ -104,9 +131,12 @@ else
     good "running container binds loopback ports, drops capabilities, and has no docker socket or home mount"
   fi
 
-  health_code=$(curl --silent --show-error --output /tmp/id42-health.json --write-out "%{http_code}" --max-time 10 http://127.0.0.1:18790/health || true)
+  if [[ "$ports_ok" != "1" ]]; then
+    bad "skipped health check because the gateway host port is unset"
+  else
+    health_code=$(curl --silent --show-error --output /tmp/id42-health.json --write-out "%{http_code}" --max-time 10 "http://127.0.0.1:${gateway_port}/health" || true)
   if [[ "$health_code" != "200" ]]; then
-    bad "GET http://127.0.0.1:18790/health returned ${health_code:-no response}"
+    bad "GET http://127.0.0.1:${gateway_port}/health returned ${health_code:-no response}"
   elif ! python3 - <<'PY'
 import json, sys
 payload = json.load(open("/tmp/id42-health.json"))
@@ -118,6 +148,7 @@ PY
     bad "health endpoint is up but not ready"
   else
     good "GET /health returned ready"
+  fi
   fi
 fi
 
@@ -273,12 +304,7 @@ PY
 fi
 
 probe_out=$(mktemp)
-if "${COMPOSE[@]}" run --rm --no-deps -T --user 1000 \
-  --entrypoint /app/.venv/bin/python \
-  nanobot-gateway - <"$ROOT/scripts/lib/mcp_probe.py" | tee "$probe_out"
-then
-  sed -i 's/\r$//' "$probe_out"
-  expected_works=$(PYTHONPATH="$ROOT/docker:$ROOT/scripts/lib" python3 - "$ENV_FILE" <<'PY'
+expected_works=$(PYTHONPATH="$ROOT/docker:$ROOT/scripts/lib" python3 - "$ENV_FILE" <<'PY'
 import sys
 from pathlib import Path
 
@@ -287,7 +313,15 @@ from id42_agent.connectors import configured_work_ids
 
 print(",".join(configured_work_ids(load_env_file(Path(sys.argv[1])))))
 PY
-)
+) || expected_works=""
+if [[ -z "$expected_works" ]]; then
+  bad "could not compute the configured id42-work ids"
+elif "${COMPOSE[@]}" run --rm --no-deps -T --user 1000 \
+  --entrypoint /app/.venv/bin/python \
+  -e "ID42_EXPECTED_WORKS=${expected_works}" \
+  nanobot-gateway - <"$ROOT/scripts/lib/mcp_probe.py" | tee "$probe_out"
+then
+  sed -i 's/\r$//' "$probe_out"
   expected_pages=$(python3 -c 'import sys; print(len([item for item in sys.argv[1].split(",") if item]))' "$expected_works")
   if grep -qx "works=${expected_works}" "$probe_out"; then
     if [[ "$expected_works" == "echo,note,note.list" ]]; then

@@ -19,7 +19,7 @@ nanobot is MIT licensed (see `NOTICE`). Original files in this repository are Ap
 
 ## What you get
 
-- `nanobot-gateway`: WebUI on `127.0.0.1:8765`, health on `127.0.0.1:18790`
+- `nanobot-gateway`: WebUI on `127.0.0.1:8765`, health on `127.0.0.1:18790`. `NANOBOT_WEB_PORT` and `NANOBOT_GATEWAY_PORT` change the host side. The process inside the container still binds 8765 and 18790
 - Named volume for `/home/nanobot/.nanobot` (config, workspace, sessions, memory)
 - Named volume `id42-work-data` at `/var/lib/id42-work` for the default ID42 Work store and its authority key (outside the workspace)
 - Ollama via `providers.ollama.apiBase` (default: the host, through `host.docker.internal`)
@@ -33,13 +33,13 @@ nanobot is MIT licensed (see `NOTICE`). Original files in this repository are Ap
 - Optional `ollama` service under the `ollama` profile
 - Optional Postgres service under the `postgres` profile, used only when `ID42_WORK_STORAGE=postgres`
 - Optional operator UI under the `id42-work-web` profile, on `127.0.0.1:8767`, for approvals and reconciliation. It uses the same store and authority key. Set `ID42_WORK_WEB_TOKEN` before starting it. See [ID42 Work](docs/id42-work.md)
-- Optional Odoo and GitHub connectors, installed but off until `ID42_WORK_ODOO_ENABLED` or `ID42_WORK_GITHUB_ENABLED`. Allow-lists are required. GitHub work cannot merge, close, delete, or push
+- Optional Odoo and GitHub connectors, installed but off until `ID42_WORK_ODOO_ENABLED` or `ID42_WORK_GITHUB_ENABLED`. Allow-lists are required and checked when an execution starts. Reads are autonomous. Writes (create, update, chatter, issue comment, label) wait for approval. GitHub work cannot merge, close, delete, or push
 
 Not in this phase: backup/restore or a public API service. Upstream `v0.4.2` removed `nanobot serve` and has no `doctor` command. `scripts/doctor.sh` is this distribution's check, not a nanobot subcommand.
 
 ## Requirements
 
-- Docker Engine and Docker Compose v2
+- Docker Engine and Docker Compose 2.33.0 or newer. The image build uses `additional_contexts: service:nanobot-upstream`. Compose 2.26 fails that build with `stat service:nanobot-upstream`. `scripts/doctor.sh` and `scripts/bootstrap.sh` refuse an older Compose
 - Python 3 on the host (the init and doctor scripts)
 - Git (Compose clones the pinned nanobot commit while building)
 - An Ollama server the container can reach, and that is not exposed to the public internet

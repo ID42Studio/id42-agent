@@ -63,9 +63,14 @@ one page (``limit`` and ``cursor``).
 
 ``ID42_WORK_ODOO_ENABLED`` and ``ID42_WORK_GITHUB_ENABLED`` register the
 optional connectors. Unset or false leaves the three works above unchanged.
-The execution actor receives only the capabilities those works call. It
-does not receive approve or reconcile grants, and it does not receive the
-connectors' other capabilities.
+Odoo adds ``odoo.search``, and when write models are set ``odoo.create`` and
+``odoo.write``. ``odoo.message.post`` is registered when chatter models are
+set; a blank ``ID42_WORK_ODOO_MESSAGE_MODELS`` uses the write models. GitHub
+adds repository, issue, and pull reads, plus supervised issue create, issue
+comment, and label add. The execution actor receives only the capabilities
+those works call. It does not receive approve or reconcile grants.
+``odoo.record.read`` and ``github.pull.comment`` stay ungranted. There is no
+unlink, merge, push, or delete.
 """
 
 from __future__ import annotations
