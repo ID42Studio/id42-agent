@@ -7,7 +7,9 @@ handshake (protocol 2025-03-26). Does not open a socket.
 Commands:
 
 - ``probe`` (default) checks ``tools/list`` and ``list_works``. The default
-  factory must advertise echo, note, and note.list.
+  factory must advertise the works in ``ID42_EXPECTED_WORKS`` when that
+  variable is set (the same list ``configured_work_ids`` prints). Otherwise
+  it must advertise echo, note, and note.list.
 - ``persist-start`` runs echo and note, then prints their execution ids.
 - ``persist-check ECHO_ID NOTE_ID`` lists executions and requires those ids.
 - ``start-note TEXT KEY`` starts one note and prints its id and status.
@@ -31,6 +33,8 @@ from collections.abc import Mapping
 _FACTORY = os.environ.get("ID42_MCP_FACTORY", "id42_agent.mcp_host:server")
 _DEFAULT_FACTORY = "id42_agent.mcp_host:server"
 # Keep in sync with docker/id42_agent/mcp_host.py DEFAULT_WORK_IDS.
+# Used only when ID42_EXPECTED_WORKS is unset. Doctor passes that variable
+# from configured_work_ids so connector works are part of the expected set.
 _DEFAULT_WORKS = ("echo", "note", "note.list")
 _PROTOCOL = "2025-03-26"
 _DEADLINE_S = 40
@@ -268,13 +272,29 @@ def _collect_pages(
             session.fail(f"{tool} did not finish paging")
 
 
-def _require_default_works(ids: list[str], session: _Session) -> None:
+def _expected_works() -> list[str] | None:
+    """Exact work ids for this factory, or None when any list is acceptable.
+
+    ``ID42_EXPECTED_WORKS`` is a comma-separated list. Doctor sets it from
+    ``configured_work_ids``. An unset value keeps the three default works for
+    the default factory and skips the check for any other factory.
+    """
+    raw = os.environ.get("ID42_EXPECTED_WORKS", "").strip()
+    if raw:
+        return [part for part in raw.split(",") if part]
     if _FACTORY != _DEFAULT_FACTORY:
+        return None
+    return list(_DEFAULT_WORKS)
+
+
+def _require_default_works(ids: list[str], session: _Session) -> None:
+    expected = _expected_works()
+    if expected is None:
         return
     found = sorted(ids)
-    expected = sorted(_DEFAULT_WORKS)
-    if found != expected:
-        session.fail(f"list_works returned {found}, expected {expected}")
+    wanted = sorted(expected)
+    if found != wanted:
+        session.fail(f"list_works returned {found}, expected {wanted}")
 
 
 def probe() -> None:

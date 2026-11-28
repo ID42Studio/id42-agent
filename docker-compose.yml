@@ -15,6 +15,8 @@ x-nanobot: &nanobot
     dockerfile: Dockerfile
     additional_contexts:
       # Built from the upstream Dockerfile. Keep the git pin in sync with NOTICE.
+      # `service:` needs Docker Compose 2.33.0 or newer. 2.26 fails with
+      # `stat service:nanobot-upstream`.
       upstream: service:nanobot-upstream
     args:
       # Full commit. A branch name is not a pin. Keep in sync with Dockerfile.
@@ -42,6 +44,7 @@ x-nanobot: &nanobot
     ODOO_TIMEOUT: ${ODOO_TIMEOUT:-}
     ID42_WORK_ODOO_READ_MODELS: ${ID42_WORK_ODOO_READ_MODELS:-}
     ID42_WORK_ODOO_WRITE_MODELS: ${ID42_WORK_ODOO_WRITE_MODELS:-}
+    ID42_WORK_ODOO_MESSAGE_MODELS: ${ID42_WORK_ODOO_MESSAGE_MODELS:-}
     ID42_WORK_ODOO_READ_FIELDS: ${ID42_WORK_ODOO_READ_FIELDS:-}
     ID42_WORK_GITHUB_ENABLED: ${ID42_WORK_GITHUB_ENABLED:-false}
     ID42_WORK_GITHUB_REPOSITORIES: ${ID42_WORK_GITHUB_REPOSITORIES:-}
@@ -96,7 +99,9 @@ services:
 
   nanobot-gateway:
     <<: *nanobot
-    # Off the default network so another container there cannot reach 8765.
+    # Off the default network so another container there cannot reach the WebUI.
+    # Container listeners stay 8765 and 18790. The host side follows
+    # NANOBOT_WEB_PORT and NANOBOT_GATEWAY_PORT.
     networks:
       - id42-store
     # Optional. With the postgres profile active, wait until Postgres accepts
@@ -108,8 +113,8 @@ services:
     command: ["gateway"]
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8765:8765"
-      - "127.0.0.1:18790:18790"
+      - "127.0.0.1:${NANOBOT_WEB_PORT:-8765}:8765"
+      - "127.0.0.1:${NANOBOT_GATEWAY_PORT:-18790}:18790"
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:18790/health"]
       interval: 15s
@@ -232,6 +237,7 @@ services:
       ODOO_TIMEOUT: ${ODOO_TIMEOUT:-}
       ID42_WORK_ODOO_READ_MODELS: ${ID42_WORK_ODOO_READ_MODELS:-}
       ID42_WORK_ODOO_WRITE_MODELS: ${ID42_WORK_ODOO_WRITE_MODELS:-}
+      ID42_WORK_ODOO_MESSAGE_MODELS: ${ID42_WORK_ODOO_MESSAGE_MODELS:-}
       ID42_WORK_ODOO_READ_FIELDS: ${ID42_WORK_ODOO_READ_FIELDS:-}
       ID42_WORK_GITHUB_ENABLED: ${ID42_WORK_GITHUB_ENABLED:-false}
       ID42_WORK_GITHUB_REPOSITORIES: ${ID42_WORK_GITHUB_REPOSITORIES:-}

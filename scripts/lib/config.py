@@ -13,6 +13,7 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -47,6 +48,7 @@ ENV_KEYS = (
     "ODOO_TIMEOUT",
     "ID42_WORK_ODOO_READ_MODELS",
     "ID42_WORK_ODOO_WRITE_MODELS",
+    "ID42_WORK_ODOO_MESSAGE_MODELS",
     "ID42_WORK_ODOO_READ_FIELDS",
     "ID42_WORK_GITHUB_ENABLED",
     "ID42_WORK_GITHUB_REPOSITORIES",
@@ -81,6 +83,23 @@ _STORAGE_POSTGRES = "postgres"
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
 _MODEL_RE = re.compile(r"^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)*$")
+# Keep in sync with id42_work_odoo.guard.WRITE_DENYLIST at the pinned connector.
+_ODOO_WRITE_DENYLIST = frozenset(
+    {
+        "ir.model.data",
+        "ir.model.access",
+        "ir.rule",
+        "ir.module.module",
+        "ir.config_parameter",
+        "res.users",
+        "res.groups",
+    }
+)
+# First Compose release that accepts `additional_contexts: service:<name>`.
+# 2.26 treats `service:nanobot-upstream` as a filesystem path.
+_COMPOSE_MINIMUM = (2, 33, 0)
+_DEFAULT_WEB_PORT = 8765
+_DEFAULT_GATEWAY_PORT = 18790
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _FIELD_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 _KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -381,6 +400,7 @@ def _connector_server_env(env: Mapping[str, str]) -> dict[str, str]:
             "ODOO_TIMEOUT",
             "ID42_WORK_ODOO_READ_MODELS",
             "ID42_WORK_ODOO_WRITE_MODELS",
+            "ID42_WORK_ODOO_MESSAGE_MODELS",
             "ID42_WORK_ODOO_READ_FIELDS",
         ):
             value = env.get(name, "").strip()
@@ -460,8 +480,26 @@ def _odoo_errors(env: Mapping[str, str]) -> list[str]:
     )
     if any(model not in read_models for model in write_models):
         errors.append("ID42_WORK_ODOO_WRITE_MODELS must also be listed in ID42_WORK_ODOO_READ_MODELS")
+    _deny_models(write_models, "ID42_WORK_ODOO_WRITE_MODELS", errors)
+    message_models = _name_list(
+        env.get("ID42_WORK_ODOO_MESSAGE_MODELS", ""),
+        "ID42_WORK_ODOO_MESSAGE_MODELS",
+        _MODEL_RE,
+        errors,
+    )
+    if any(model not in read_models for model in message_models):
+        errors.append(
+            "ID42_WORK_ODOO_MESSAGE_MODELS must also be listed in ID42_WORK_ODOO_READ_MODELS"
+        )
+    _deny_models(message_models, "ID42_WORK_ODOO_MESSAGE_MODELS", errors)
     _field_list_errors(env.get("ID42_WORK_ODOO_READ_FIELDS", ""), read_models, errors)
     return errors
+
+
+def _deny_models(models: list[str], label: str, errors: list[str]) -> None:
+    denied = [model for model in models if model in _ODOO_WRITE_DENYLIST]
+    if denied:
+        errors.append(f"{label} cannot include {', '.join(denied)}")
 
 
 def _github_errors(env: Mapping[str, str]) -> list[str]:
@@ -999,6 +1037,7 @@ def public_summary(env_file: Path | None, config_path: Path | None) -> None:
             "odoo_api_key_set": bool(picked["ODOO_API_KEY"].strip() or picked["ODOO_API_KEY_FILE"].strip()),
             "ID42_WORK_ODOO_READ_MODELS": picked["ID42_WORK_ODOO_READ_MODELS"].strip(),
             "ID42_WORK_ODOO_WRITE_MODELS": picked["ID42_WORK_ODOO_WRITE_MODELS"].strip(),
+            "ID42_WORK_ODOO_MESSAGE_MODELS": picked["ID42_WORK_ODOO_MESSAGE_MODELS"].strip(),
             "ID42_WORK_GITHUB_ENABLED": picked["ID42_WORK_GITHUB_ENABLED"] or "false",
             "github_token_set": bool(
                 picked["GITHUB_TOKEN"].strip() or picked["ID42_WORK_GITHUB_TOKEN_FILE"].strip()
@@ -1197,6 +1236,102 @@ def _model_present(model: str, names: list[str]) -> bool:
     return False
 
 
+def parse_compose_version(raw: str) -> tuple[int, int, int] | None:
+    """Return the numeric Compose version, or None when the text is not one.
+
+    Accepts ``2.33.0``, ``v2.33.0``, and a suffix such as ``2.33.0-desktop.1``.
+    """
+    text = raw.strip()
+    if text[:1].lower() == "v":
+        text = text[1:]
+    text = text.split("-", 1)[0].split("+", 1)[0].strip()
+    if not text:
+        return None
+    numbers: list[int] = []
+    for part in text.split(".")[:3]:
+        digits = ""
+        for char in part:
+            if char.isdigit():
+                digits += char
+            else:
+                break
+        if not digits:
+            return None
+        numbers.append(int(digits))
+    if not numbers:
+        return None
+    while len(numbers) < 3:
+        numbers.append(0)
+    return (numbers[0], numbers[1], numbers[2])
+
+
+def compose_version_error(raw: str) -> str | None:
+    """Error text when Compose cannot build ``service:nanobot-upstream``.
+
+    Compose 2.26 fails that build with ``stat service:nanobot-upstream``.
+    """
+    parsed = parse_compose_version(raw)
+    if parsed is not None and parsed >= _COMPOSE_MINIMUM:
+        return None
+    shown = raw.strip() or "unknown"
+    return (
+        f"Docker Compose {shown} is older than 2.33.0. "
+        "This repository builds with additional_contexts service:nanobot-upstream. "
+        "Compose 2.26 fails that build with stat service:nanobot-upstream. "
+        "Install Docker Compose 2.33.0 or newer."
+    )
+
+
+def read_compose_version(raw: str = "") -> str:
+    """Return a Compose version string that meets the minimum, or raise."""
+    text = raw.strip()
+    if not text:
+        try:
+            completed = subprocess.run(
+                ["docker", "compose", "version", "--short"],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        except OSError as exc:
+            raise ConfigError(
+                "docker compose is not available. "
+                + (compose_version_error("unknown") or "")
+            ) from exc
+        text = completed.stdout.strip()
+        if completed.returncode != 0 or not text:
+            detail = completed.stderr.strip() or "docker compose version failed"
+            raise ConfigError(f"{detail}. {compose_version_error(text or 'unknown')}")
+    error = compose_version_error(text)
+    if error:
+        raise ConfigError(error)
+    return text
+
+
+def _tcp_port(raw: str, label: str, default: int) -> int:
+    text = raw.strip()
+    if not text:
+        return default
+    if not text.isdigit():
+        raise ConfigError(f"{label} must be a TCP port from 1 to 65535")
+    number = int(text)
+    if number < 1 or number > 65535:
+        raise ConfigError(f"{label} must be a TCP port from 1 to 65535")
+    return number
+
+
+def configured_host_ports(env_file: Path) -> tuple[int, int]:
+    """Host ports from the env file. Container listeners stay 8765 and 18790."""
+    mapping = load_env_file(env_file)
+    web = _tcp_port(mapping.get("NANOBOT_WEB_PORT", ""), "NANOBOT_WEB_PORT", _DEFAULT_WEB_PORT)
+    gateway = _tcp_port(
+        mapping.get("NANOBOT_GATEWAY_PORT", ""),
+        "NANOBOT_GATEWAY_PORT",
+        _DEFAULT_GATEWAY_PORT,
+    )
+    return web, gateway
+
+
 def _command(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="id42-agent config helpers")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1236,6 +1371,12 @@ def _command(argv: list[str]) -> int:
     mcp_parser.add_argument("--enabled", choices=("true", "false"))
     mcp_parser.add_argument("--env-file", type=Path)
 
+    compose_parser = sub.add_parser("compose-version")
+    compose_parser.add_argument("--version", default="")
+
+    ports_parser = sub.add_parser("host-ports")
+    ports_parser.add_argument("--env-file", type=Path, required=True)
+
     args = parser.parse_args(argv)
     try:
         if args.command == "ensure-token":
@@ -1267,6 +1408,11 @@ def _command(argv: list[str]) -> int:
             else:
                 raise ConfigError("assert-mcp needs --enabled or --env-file")
             assert_mcp(args.config, enabled=enabled)
+        elif args.command == "compose-version":
+            print(read_compose_version(args.version))
+        elif args.command == "host-ports":
+            web, gateway = configured_host_ports(args.env_file)
+            print(f"web={web} gateway={gateway}")
         else:
             parser.error("unknown command")
     except ConfigError as exc:

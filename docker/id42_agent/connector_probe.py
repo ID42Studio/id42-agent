@@ -15,9 +15,11 @@ from pathlib import Path
 
 import httpx
 
+import id42_agent.connectors as connectors
 import id42_agent.mcp_host as host
 from id42_agent.connectors import configured_work_ids
 from id42_work import ExecutionStatus
+from id42_work.exceptions import InputValidationError
 
 
 class _Blocked(OSError):
@@ -34,13 +36,21 @@ def _block_network() -> None:
 
 
 class _GitHub:
-    """Repository read. A POST is recorded and would be a failed supervised write."""
+    """Scripted GitHub REST responses. No socket is opened."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        self.calls.append((request.method, request.url.path))
+        path = request.url.path
+        self.calls.append((request.method, path))
+        if request.method == "POST" and path.endswith("/comments"):
+            return httpx.Response(
+                201,
+                json={"id": 9, "html_url": "https://github.com/acme/widgets/issues/1#issuecomment-9"},
+            )
+        if request.method == "POST" and path.endswith("/labels"):
+            return httpx.Response(200, json=[{"name": "bug"}])
         if request.method == "POST":
             return httpx.Response(
                 201,
@@ -54,6 +64,16 @@ class _GitHub:
                     "labels": [],
                 },
             )
+        if path.endswith("/labels/bug"):
+            return httpx.Response(200, json={"name": "bug", "color": "ededed"})
+        if path.endswith("/issues/1"):
+            return httpx.Response(200, json=_issue(1, "Open"))
+        if path.endswith("/issues"):
+            return httpx.Response(200, json=[_issue(4, "Listed")])
+        if path.endswith("/pulls/3"):
+            return httpx.Response(200, json=_pull(3))
+        if path.endswith("/pulls"):
+            return httpx.Response(200, json=[_pull(3)])
         return httpx.Response(
             200,
             json={
@@ -66,6 +86,34 @@ class _GitHub:
                 "html_url": "https://github.com/acme/widgets",
             },
         )
+
+
+def _issue(number: int, title: str) -> dict[str, object]:
+    return {
+        "number": number,
+        "title": title,
+        "state": "open",
+        "html_url": f"https://github.com/acme/widgets/issues/{number}",
+        "user": {"login": "ada"},
+        "body": "",
+        "labels": [],
+    }
+
+
+def _pull(number: int) -> dict[str, object]:
+    return {
+        "number": number,
+        "title": "Change",
+        "state": "open",
+        "html_url": f"https://github.com/acme/widgets/pull/{number}",
+        "user": {"login": "ada"},
+        "body": "",
+        "draft": False,
+        "merged": False,
+        "base": {"ref": "main"},
+        "head": {"ref": "topic", "sha": "abc123"},
+        "labels": [],
+    }
 
 
 def _private_dir() -> Path:
@@ -96,6 +144,7 @@ def _clear_connector_env() -> None:
         "ID42_WORK_ODOO_READ_MODELS",
         "ID42_WORK_ODOO_WRITE_MODELS",
         "ID42_WORK_ODOO_READ_FIELDS",
+        "ID42_WORK_ODOO_MESSAGE_MODELS",
         "ID42_WORK_GITHUB_REPOSITORIES",
         "GITHUB_TOKEN",
         "ID42_WORK_GITHUB_TOKEN_FILE",
@@ -197,55 +246,107 @@ def main() -> None:
             for grant in (
                 "odoo.record.search_read",
                 "odoo.record.create",
+                "odoo.record.write",
+                "odoo.message.post",
                 "github.repo.get",
                 "github.issue.create",
+                "github.issue.list",
+                "github.issue.get",
+                "github.issue.comment",
+                "github.label.add",
+                "github.pull.list",
+                "github.pull.get",
             ):
                 _require(actor.has_grant(grant), f"missing grant {grant}")
             for grant in (
-                "odoo.record.write",
                 "odoo.record.read",
-                "odoo.message.post",
-                "github.issue.comment",
-                "github.label.add",
                 "github.pull.comment",
                 "approve:odoo.create",
+                "approve:odoo.write",
+                "approve:odoo.message.post",
                 "approve:github.issue.create",
+                "approve:github.issue.comment",
+                "approve:github.label.add",
                 "reconcile:note",
                 "reconcile:odoo.create",
             ):
                 _require(not actor.has_grant(grant), f"unexpected grant {grant}")
 
-            denied_odoo = asyncio.run(
-                _run(
-                    runner,
-                    work_id="odoo.search",
-                    version="1.0.0",
-                    input_data={"model": "sale.order", "name": "Acme"},
-                    actor=actor,
-                )
-            )
-            _require(
-                denied_odoo.status is ExecutionStatus.FAILED
-                and "allow-list" in _error_text(denied_odoo),
-                "a model outside the allow-list was not refused",
+            _require_refused(
+                runner,
+                work_id="odoo.search",
+                version="1.0.0",
+                input_data={"model": "sale.order", "name": "Acme"},
+                actor=actor,
             )
             _require(not fake.calls, "a refused model still called Odoo")
-
-            denied_github = asyncio.run(
-                _run(
-                    runner,
-                    work_id="github.repo.get",
-                    version="1.0.0",
-                    input_data={"repository": "other/repo"},
-                    actor=actor,
-                )
+            _require_refused(
+                runner,
+                work_id="odoo.create",
+                version="1.0.0",
+                input_data={"model": "sale.order", "name": "Ada"},
+                actor=actor,
+                idempotency_key="odoo-create-denied",
             )
-            _require(
-                denied_github.status is ExecutionStatus.FAILED
-                and "allow-list" in _error_text(denied_github),
-                "a repository outside the allow-list was not refused",
+            _require(not fake.calls, "a refused create still called Odoo")
+            _require_refused(
+                runner,
+                work_id="github.repo.get",
+                version="1.0.0",
+                input_data={"repository": "other/repo"},
+                actor=actor,
+            )
+            _require_refused(
+                runner,
+                work_id="github.issue.create",
+                version="1.0.0",
+                input_data={"repository": "other/repo", "title": "No"},
+                actor=actor,
+                idempotency_key="github-issue-denied",
             )
             _require(not github.calls, "a refused repository still called GitHub")
+
+            # The provider still rejects a model the work validator was told to allow.
+            widened = connectors._read_models | {"sale.order"}
+            connectors._read_models = widened
+            try:
+                denied_later = asyncio.run(
+                    _run(
+                        runner,
+                        work_id="odoo.search",
+                        version="1.0.0",
+                        input_data={"model": "sale.order", "name": "Acme"},
+                        actor=actor,
+                    )
+                )
+            finally:
+                connectors._read_models = widened - {"sale.order"}
+            _require(
+                denied_later.status is ExecutionStatus.FAILED
+                and "allow-list" in _error_text(denied_later),
+                "the provider allow-list did not refuse the model",
+            )
+            _require(not fake.calls, "a provider refusal still called Odoo")
+            widened_repos = connectors._repositories | {"other/repo"}
+            connectors._repositories = widened_repos
+            try:
+                denied_repo = asyncio.run(
+                    _run(
+                        runner,
+                        work_id="github.repo.get",
+                        version="1.0.0",
+                        input_data={"repository": "other/repo"},
+                        actor=actor,
+                    )
+                )
+            finally:
+                connectors._repositories = widened_repos - {"other/repo"}
+            _require(
+                denied_repo.status is ExecutionStatus.FAILED
+                and "allow-list" in _error_text(denied_repo),
+                "the provider allow-list did not refuse the repository",
+            )
+            _require(not github.calls, "a provider refusal still called GitHub")
 
             looked = asyncio.run(
                 _run(
@@ -284,6 +385,64 @@ def main() -> None:
             )
             _require(all(method != "POST" for method, _path in github.calls), "github read sent a POST")
 
+            issues = asyncio.run(
+                _run(
+                    runner,
+                    work_id="github.issue.list",
+                    version="1.0.0",
+                    input_data={"repository": "acme/widgets"},
+                    actor=actor,
+                )
+            )
+            issue_list = issues.raise_for_status()
+            _require(
+                issues.status is ExecutionStatus.COMPLETED and issue_list.output.numbers == [4],
+                "github issue.list did not complete against the fake",
+            )
+            one_issue = asyncio.run(
+                _run(
+                    runner,
+                    work_id="github.issue.get",
+                    version="1.0.0",
+                    input_data={"repository": "acme/widgets", "number": 1},
+                    actor=actor,
+                )
+            )
+            issue_get = one_issue.raise_for_status()
+            _require(
+                one_issue.status is ExecutionStatus.COMPLETED and issue_get.output.title == "Open",
+                "github issue.get did not complete against the fake",
+            )
+            pulls = asyncio.run(
+                _run(
+                    runner,
+                    work_id="github.pull.list",
+                    version="1.0.0",
+                    input_data={"repository": "acme/widgets"},
+                    actor=actor,
+                )
+            )
+            pull_list = pulls.raise_for_status()
+            _require(
+                pulls.status is ExecutionStatus.COMPLETED and pull_list.output.numbers == [3],
+                "github pull.list did not complete against the fake",
+            )
+            one_pull = asyncio.run(
+                _run(
+                    runner,
+                    work_id="github.pull.get",
+                    version="1.0.0",
+                    input_data={"repository": "acme/widgets", "number": 3},
+                    actor=actor,
+                )
+            )
+            pull_get = one_pull.raise_for_status()
+            _require(
+                one_pull.status is ExecutionStatus.COMPLETED and pull_get.output.title == "Change",
+                "github pull.get did not complete against the fake",
+            )
+            _require(all(method != "POST" for method, _path in github.calls), "github reads sent a POST")
+
             waiting_odoo = asyncio.run(
                 _run(
                     runner,
@@ -320,12 +479,86 @@ def main() -> None:
             )
             after_posts = [method for method, _path in github.calls]
             _require(before_posts == after_posts and "POST" not in after_posts, "github issue ran before approval")
+
+            waiting_write = asyncio.run(
+                _run(
+                    runner,
+                    work_id="odoo.write",
+                    version="1.0.0",
+                    input_data={"model": "res.partner", "record_id": 1, "name": "Ada"},
+                    actor=actor,
+                    idempotency_key="odoo-write-1",
+                )
+            )
+            _require(
+                waiting_write.status is ExecutionStatus.WAITING_APPROVAL,
+                f"odoo write status {waiting_write.status}",
+            )
+            waiting_message = asyncio.run(
+                _run(
+                    runner,
+                    work_id="odoo.message.post",
+                    version="1.0.0",
+                    input_data={"model": "res.partner", "record_id": 1, "body": "Hello"},
+                    actor=actor,
+                    idempotency_key="odoo-message-1",
+                )
+            )
+            _require(
+                waiting_message.status is ExecutionStatus.WAITING_APPROVAL,
+                f"odoo message status {waiting_message.status}",
+            )
+            _require(
+                all(method not in {"load", "write", "message_post"} for _model, method, _args, _kw in fake.calls),
+                "an Odoo write ran before approval",
+            )
+            before_more = list(github.calls)
+            waiting_comment = asyncio.run(
+                _run(
+                    runner,
+                    work_id="github.issue.comment",
+                    version="1.0.0",
+                    input_data={"repository": "acme/widgets", "number": 1, "body": "Noted"},
+                    actor=actor,
+                    idempotency_key="github-comment-1",
+                )
+            )
+            waiting_label = asyncio.run(
+                _run(
+                    runner,
+                    work_id="github.label.add",
+                    version="1.0.0",
+                    input_data={"repository": "acme/widgets", "number": 1, "label": "bug"},
+                    actor=actor,
+                    idempotency_key="github-label-1",
+                )
+            )
+            _require(
+                waiting_comment.status is ExecutionStatus.WAITING_APPROVAL
+                and waiting_label.status is ExecutionStatus.WAITING_APPROVAL,
+                "github comment or label did not wait",
+            )
+            _require(github.calls == before_more, "github comment or label ran before approval")
         finally:
             storage.close()
             host_close()
     finally:
         shutil.rmtree(root, ignore_errors=True)
+    from id42_agent.connector_reload import cross_process
+
+    cross_process()
     print("connector-probe-ok")
+
+
+def _require_refused(runner: object, **kwargs: object) -> None:
+    """A repo or model outside the allow-list fails before an execution is stored."""
+    try:
+        execution = asyncio.run(_run(runner, **kwargs))
+    except InputValidationError as exc:
+        _require("allow-list" in str(exc), f"refusal did not name the allow-list: {exc}")
+        return
+    status = getattr(execution, "status", None)
+    raise SystemExit(f"outside allow-list reached {status}")
 
 
 def host_close() -> None:
@@ -381,6 +614,15 @@ def _load_fake_odoo() -> type:
             self.calls.append((model, method, arg_list, kw))
             if method == "fields_get":
                 return {"name": {"type": "char"}}
+            if method == "load":
+                rows = self.records.setdefault(model, {})
+                new_id = max(rows, default=0) + 1
+                rows[new_id] = {"id": new_id, "name": "created"}
+                return {"ids": [new_id], "messages": []}
+            if method == "write":
+                return True
+            if method == "message_post":
+                return 11
             if method == "search_read":
                 domain = arg_list[0] if arg_list else []
                 rows = list(self.records.get(model, {}).values())

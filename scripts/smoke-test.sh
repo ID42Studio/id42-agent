@@ -104,9 +104,52 @@ violating["HostConfig"]["PortBindings"] = {
 if not mod.security_errors(violating):
     print("violating container was accepted", file=sys.stderr)
     failed = True
+remapped = {
+    "HostConfig": dict(compliant["HostConfig"]),
+    "Mounts": list(compliant["Mounts"]),
+}
+remapped["HostConfig"]["PortBindings"] = {
+    "8765/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18080"}],
+    "18790/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18081"}],
+}
+if not mod.security_errors(remapped):
+    print("remapped ports were accepted under the default host ports", file=sys.stderr)
+    failed = True
+if mod.security_errors(
+    remapped,
+    environ={"NANOBOT_WEB_PORT": "18080", "NANOBOT_GATEWAY_PORT": "18081"},
+):
+    print("configured host ports were rejected:", mod.security_errors(
+        remapped,
+        environ={"NANOBOT_WEB_PORT": "18080", "NANOBOT_GATEWAY_PORT": "18081"},
+    ), file=sys.stderr)
+    failed = True
+if not mod.security_errors(
+    remapped,
+    environ={"NANOBOT_WEB_PORT": "nope", "NANOBOT_GATEWAY_PORT": "18081"},
+):
+    print("an invalid host port was accepted", file=sys.stderr)
+    failed = True
 raise SystemExit(1 if failed else 0)
 PY
 echo "OK baseline accepts a checkout under /home and rejects a real home mount"
+
+echo "== compose version =="
+expect_compose_fail() {
+  local version=$1
+  if python3 "$CONFIG_PY" compose-version --version "$version" >"$WORKDIR/compose-out" 2>"$WORKDIR/compose-err"; then
+    id42_die "Compose ${version} was accepted"
+  fi
+  if ! grep -q "2.33.0" "$WORKDIR/compose-err" || ! grep -q "service:nanobot-upstream" "$WORKDIR/compose-err"; then
+    id42_die "Compose ${version} error did not name 2.33.0 and service:nanobot-upstream"
+  fi
+  echo "OK rejects Compose ${version}"
+}
+expect_compose_fail 2.26.1
+expect_compose_fail 2.32.9
+python3 "$CONFIG_PY" compose-version --version 2.33.0 | grep -qx "2.33.0"
+python3 "$CONFIG_PY" compose-version --version "v2.40.1-desktop.1" | grep -qx "v2.40.1-desktop.1"
+echo "OK accepts Compose 2.33.0 and a desktop suffix"
 
 echo "== host config checks =="
 
@@ -581,7 +624,103 @@ else:
     raise SystemExit("odoo without a URL was accepted")
 if "smoke-github-token-do-not-leak" in json.dumps(doc):
     raise SystemExit("rendered config contained the github token")
+chatter = dict(enabled)
+chatter["ID42_WORK_ODOO_MESSAGE_MODELS"] = "res.partner"
+chatter_env = mod.build_config(chatter)["tools"]["mcpServers"]["id42-work"]["env"]
+if chatter_env.get("ID42_WORK_ODOO_MESSAGE_MODELS") != "res.partner":
+    raise SystemExit("message models were not copied to the MCP child")
+if "ID42_WORK_ODOO_MESSAGE_MODELS" in server_env:
+    raise SystemExit("a blank message-model list was copied")
+denied = dict(enabled)
+denied["ID42_WORK_ODOO_READ_MODELS"] = "res.partner,res.users"
+denied["ID42_WORK_ODOO_WRITE_MODELS"] = "res.users"
+try:
+    mod.build_config(denied)
+except mod.ConfigError as exc:
+    if "cannot include" not in str(exc):
+        raise SystemExit(f"unexpected denylist error: {exc}")
+else:
+    raise SystemExit("a denylisted write model was accepted")
+outside = dict(enabled)
+outside["ID42_WORK_ODOO_MESSAGE_MODELS"] = "sale.order"
+try:
+    mod.build_config(outside)
+except mod.ConfigError as exc:
+    if "ID42_WORK_ODOO_MESSAGE_MODELS" not in str(exc):
+        raise SystemExit(f"unexpected message-model error: {exc}")
+else:
+    raise SystemExit("a chatter model outside the read list was accepted")
+ports = dict(enabled)
+ports["NANOBOT_GATEWAY_PORT"] = "18081"
+ports["NANOBOT_WEB_PORT"] = "18080"
+ported = mod.build_config(ports)
+if ported["gateway"]["port"] != 18790 or ported["channels"]["websocket"]["port"] != 8765:
+    raise SystemExit("host port variables changed the in-container listeners")
 print("connector settings stay out until enabled and do not print secrets")
+PY
+
+python3 - "$ROOT/docker" <<'PY'
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from id42_agent.connectors import configured_work_ids, execution_grants
+
+base = {
+    "ID42_WORK_ODOO_ENABLED": "false",
+    "ID42_WORK_GITHUB_ENABLED": "false",
+}
+if configured_work_ids(base) != ("echo", "note", "note.list"):
+    raise SystemExit(f"default works changed: {configured_work_ids(base)}")
+odoo = {
+    "ID42_WORK_ODOO_ENABLED": "true",
+    "ID42_WORK_ODOO_READ_MODELS": "res.partner",
+    "ID42_WORK_ODOO_WRITE_MODELS": "res.partner",
+    "ID42_WORK_GITHUB_ENABLED": "false",
+}
+odoo_ids = configured_work_ids(odoo)
+for work_id in ("odoo.search", "odoo.create", "odoo.write", "odoo.message.post"):
+    if work_id not in odoo_ids:
+        raise SystemExit(f"missing {work_id}")
+grants = execution_grants(odoo)
+for grant in ("odoo.record.search_read", "odoo.record.create", "odoo.record.write", "odoo.message.post"):
+    if grant not in grants:
+        raise SystemExit(f"missing grant {grant}")
+if any(grant.startswith("approve:") or grant.startswith("reconcile:") for grant in grants):
+    raise SystemExit("execution grants include a decision")
+read_only = dict(odoo)
+read_only["ID42_WORK_ODOO_WRITE_MODELS"] = ""
+read_ids = configured_work_ids(read_only)
+if "odoo.write" in read_ids or "odoo.message.post" in read_ids or "odoo.create" in read_ids:
+    raise SystemExit("write works were registered without write models")
+chatter_only = dict(read_only)
+chatter_only["ID42_WORK_ODOO_MESSAGE_MODELS"] = "res.partner"
+chatter_ids = configured_work_ids(chatter_only)
+if "odoo.message.post" not in chatter_ids or "odoo.write" in chatter_ids:
+    raise SystemExit(f"explicit chatter models did not register only the message work: {chatter_ids}")
+github = {
+    "ID42_WORK_ODOO_ENABLED": "false",
+    "ID42_WORK_GITHUB_ENABLED": "true",
+    "ID42_WORK_GITHUB_REPOSITORIES": "acme/widgets",
+}
+github_ids = configured_work_ids(github)
+for work_id in (
+    "github.repo.get",
+    "github.issue.list",
+    "github.issue.get",
+    "github.issue.create",
+    "github.issue.comment",
+    "github.label.add",
+    "github.pull.list",
+    "github.pull.get",
+):
+    if work_id not in github_ids:
+        raise SystemExit(f"missing {work_id}")
+if any("pull.comment" in work_id for work_id in github_ids):
+    raise SystemExit("pull comments were registered")
+github_grants = execution_grants(github)
+if "github.pull.comment" in github_grants:
+    raise SystemExit("pull comment was granted")
+print("configured works follow the connector flags")
 PY
 
 python3 - "$ROOT/docker" <<'PY'
@@ -711,6 +850,50 @@ if grep -q "probe-token-not-secret" "$WORKDIR/connector-probe.out" \
   || grep -q "odoo-probe-key" "$WORKDIR/connector-probe.out"
 then
   id42_die "connector probe printed a credential"
+fi
+if ! grep -q "get_execution=ok" "$WORKDIR/connector-probe.out" \
+  || ! grep -q "list_executions=ok" "$WORKDIR/connector-probe.out" \
+  || ! grep -q "resumed=COMPLETED" "$WORKDIR/connector-probe.out"
+then
+  id42_die "connector reload did not read the stored execution back"
+fi
+connector_works=$(PYTHONPATH="$ROOT/docker" python3 - <<'PY'
+from id42_agent.connectors import configured_work_ids
+
+print(",".join(configured_work_ids({
+    "ID42_WORK_ODOO_ENABLED": "true",
+    "ID42_WORK_ODOO_READ_MODELS": "res.partner",
+    "ID42_WORK_ODOO_WRITE_MODELS": "res.partner",
+    "ID42_WORK_GITHUB_ENABLED": "true",
+    "ID42_WORK_GITHUB_REPOSITORIES": "acme/widgets",
+})))
+PY
+)
+connector_pages=$(python3 -c 'import sys; print(len([item for item in sys.argv[1].split(",") if item]))' "$connector_works")
+ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
+  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" run --rm --no-deps -T --user 1000 \
+  --entrypoint /app/.venv/bin/python \
+  -e ID42_WORK_ODOO_ENABLED=true \
+  -e ODOO_URL=http://odoo.internal \
+  -e ODOO_DB=probe \
+  -e ODOO_USER=probe \
+  -e ODOO_API_KEY=smoke-odoo-key-do-not-leak \
+  -e ID42_WORK_ODOO_READ_MODELS=res.partner \
+  -e ID42_WORK_ODOO_WRITE_MODELS=res.partner \
+  -e ID42_WORK_GITHUB_ENABLED=true \
+  -e ID42_WORK_GITHUB_REPOSITORIES=acme/widgets \
+  -e GITHUB_TOKEN=smoke-github-token-do-not-leak \
+  -e ID42_WORK_GITHUB_OPERATION_LOG=/tmp/id42-smoke-github.sqlite \
+  -e "ID42_EXPECTED_WORKS=${connector_works}" \
+  nanobot-gateway - <"$ROOT/scripts/lib/mcp_probe.py" | tee "$WORKDIR/mcp-connectors"
+sed -i 's/\r$//' "$WORKDIR/mcp-connectors"
+grep -q "mcp-stdio-ok" "$WORKDIR/mcp-connectors"
+grep -qx "works=${connector_works}" "$WORKDIR/mcp-connectors"
+grep -qx "work_pages=${connector_pages}" "$WORKDIR/mcp-connectors"
+if grep -q "smoke-odoo-key-do-not-leak" "$WORKDIR/mcp-connectors" \
+  || grep -q "smoke-github-token-do-not-leak" "$WORKDIR/mcp-connectors"
+then
+  id42_die "connector MCP probe printed a credential"
 fi
 ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
   docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" run --rm --no-deps -T --user 1000 \

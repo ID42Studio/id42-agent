@@ -1,6 +1,9 @@
 """Security baseline for the running nanobot-gateway container.
 
-A compliant container publishes 8765 and 18790 on loopback, drops every
+A compliant container publishes the WebUI and health ports on loopback.
+The container ports stay 8765 and 18790. The host ports are
+NANOBOT_WEB_PORT and NANOBOT_GATEWAY_PORT, or those same numbers when the
+variables are unset. It drops every
 capability except CHOWN, SETGID, and SETUID, sets no-new-privileges, and
 does not mount the Docker socket or a host home directory. The read-only
 entrypoint script is the one allowed bind from a checkout, including when
@@ -14,14 +17,21 @@ outside the agent workspace and outside any home directory.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+from collections.abc import Mapping
 
 ENTRYPOINT_DEST = "/id42/entrypoint.sh"
 ENTRYPOINT_SUFFIX = "/docker/entrypoint.sh"
 ALLOWED_CAPS = frozenset({"CHOWN", "SETGID", "SETUID"})
 LOOPBACK = frozenset({"127.0.0.1", "::1"})
-PUBLISHED = ("8765/tcp", "18790/tcp")
+# Container listeners. The host side comes from NANOBOT_WEB_PORT and
+# NANOBOT_GATEWAY_PORT. config.json inside the container keeps 8765 and 18790.
+PUBLISHED = (
+    ("8765/tcp", "NANOBOT_WEB_PORT", "8765"),
+    ("18790/tcp", "NANOBOT_GATEWAY_PORT", "18790"),
+)
 
 
 def _caps(items) -> set[str]:
@@ -63,11 +73,25 @@ def mount_errors(source: str, destination: str) -> list[str]:
     return errors
 
 
-def security_errors(info: dict) -> list[str]:
+def _expected_host_port(name: str, default: str, environ: Mapping[str, str]) -> str:
+    raw = environ.get(name, "").strip()
+    if not raw:
+        return default
+    if raw.isdigit() and 1 <= int(raw) <= 65535:
+        return raw
+    return ""
+
+
+def security_errors(info: dict, *, environ: Mapping[str, str] | None = None) -> list[str]:
     host = info["HostConfig"]
     errors: list[str] = []
+    env = os.environ if environ is None else environ
     bindings = host.get("PortBindings") or {}
-    for port in PUBLISHED:
+    for port, name, default in PUBLISHED:
+        expected = _expected_host_port(name, default, env)
+        if not expected:
+            errors.append(f"{name} is not a TCP port from 1 to 65535")
+            continue
         items = bindings.get(port) or []
         if not items:
             errors.append(f"{port} is not published")
@@ -76,6 +100,11 @@ def security_errors(info: dict) -> list[str]:
             ip = item.get("HostIp") or ""
             if ip not in LOOPBACK:
                 errors.append(f"{port} is published on {ip or 'all interfaces'}")
+            host_port = str(item.get("HostPort") or "")
+            if host_port != expected:
+                errors.append(
+                    f"{port} is published on host port {host_port or 'unset'}, expected {expected}"
+                )
     for mount in info.get("Mounts") or []:
         errors.extend(
             mount_errors(mount.get("Source") or "", mount.get("Destination") or "")
