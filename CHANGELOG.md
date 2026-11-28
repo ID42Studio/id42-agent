@@ -18,6 +18,7 @@
 
 ### Changed
 
+- id42-work is pinned at `0c082e3e14f259549f0be3807a3dd7d1c6f652e7`. `id42-work reconcile applied` checks an operator result against `CapabilitySpec.result_model` when the capability declares one, then dry-runs the executor and requires the mapped value to match the work output. A mismatch leaves the call `UNCERTAIN` and the command exits 1. The operator UI shows the error and does not change the execution. A provider probe is not checked this way. `notes.append` declares that model. The payload stays `{"appended": true, "byte_count": N}`.
 - Published host ports follow `NANOBOT_WEB_PORT` and `NANOBOT_GATEWAY_PORT`. The listeners inside the container stay 8765 and 18790.
 - The nanobot WebUI stays enabled and still requires `NANOBOT_WEB_TOKEN`. The gateway is on the `id42-store` network, not the Compose default network. A container on the default network cannot open the WebUI port. The host map stays `127.0.0.1:8765` unless `NANOBOT_WEB_PORT` says otherwise. Governed `id42-work` calls from chat still wait for approval. An authenticated WebUI session can still change upstream settings, including `tools.exec.enable`.
 - The operator UI forwarder listens only on the `id42-operator` network. `id42-work-web-publish` is the container published on `127.0.0.1:8767`. The application container publishes no host port. That network is not internal, because Docker does not publish a host port from an internal network. Start it with `docker compose --profile id42-work-web up -d id42-work-web-publish`.
@@ -25,7 +26,7 @@
 
 ### Added
 
-- id42-work is pinned at `ae07623aa67c0b5d0535cb58f6a2e2b204736e50`. The default factory passes `session_actor` so stdio keeps one sealed actor for the process, and HTTP sessions present a credential the authority verifies. `list_works` and `list_executions` are paged.
+- id42-work is pinned at `0c082e3e14f259549f0be3807a3dd7d1c6f652e7`. The default factory passes `session_actor` so stdio keeps one sealed actor for the process, and HTTP sessions present a credential the authority verifies. `list_works` and `list_executions` are paged.
 - Optional operator UI. Profile `id42-work-web` runs `id42-work web serve` on the same store and authority key. The host port is `127.0.0.1:8767`. The token comes from `ID42_WORK_WEB_TOKEN` or `ID42_WORK_WEB_TOKEN_FILE`.
 - Optional Odoo and GitHub connectors in the id42-work virtualenv, pinned by `ID42_WORK_ODOO_REF` and `ID42_WORK_GITHUB_REF`. They register only when `ID42_WORK_ODOO_ENABLED` or `ID42_WORK_GITHUB_ENABLED` is true. The default works stay `echo`, `note`, and `note.list`.
 - Optional Postgres storage for the default id42-work factory. SQLite remains the default.

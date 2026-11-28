@@ -25,6 +25,12 @@ is the call's idempotency key. ``reconcile`` looks it up and does not write:
 - the file is missing: ``NOT_APPLIED``
 - the file is unreadable or a line is not a note: ``UNKNOWN``
 
+An operator who marks the call applied supplies that same payload.
+``notes.append`` declares ``AppendResult``. The decision checks the value
+against that model, then replays the executor and requires the mapped output
+to match ``NoteOutput``. Nothing is written when either check fails. A
+provider probe is not checked this way.
+
 A line that only has ``text`` is still listed. It cannot prove a later call.
 Resume probes ``UNCERTAIN`` calls. ``APPLIED`` is replayed. ``NOT_APPLIED``
 retries the same operation id and asks for approval again. The execution
@@ -178,6 +184,13 @@ class NoteOutput(BaseModel):
     byte_count: int
 
 
+class AppendResult(BaseModel):
+    """Payload ``notes.append`` returns. Replay hands this value back to the executor."""
+
+    appended: bool
+    byte_count: int
+
+
 class NoteListInput(BaseModel):
     limit: int = Field(default=20, ge=1, le=50)
 
@@ -281,6 +294,7 @@ class NoteStore:
                 name=NOTES_APPEND,
                 side_effecting=True,
                 description="Append one note to the host store.",
+                result_model=AppendResult,
             ),
         ]
 
