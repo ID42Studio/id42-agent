@@ -2089,7 +2089,19 @@ if ! grep -q "OK: id42-work lists echo, note, and note.list" "$WORKDIR/doctor.ou
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not confirm the default works"
 fi
-if ! grep -q "OK: id42-work pin is 0c082e3e14f259549f0be3807a3dd7d1c6f652e7" "$WORKDIR/doctor.out"; then
+if ! grep -q "OK: id42-agent 0.1.0" "$WORKDIR/doctor.out"; then
+  cat "$WORKDIR/doctor.err" >&2
+  id42_die "doctor did not report id42-agent 0.1.0"
+fi
+if ! grep -q "OK: image version is 0.1.0" "$WORKDIR/doctor.out"; then
+  cat "$WORKDIR/doctor.err" >&2
+  id42_die "doctor did not confirm the image version"
+fi
+if ! grep -q "OK: image label org.opencontainers.image.version is 0.1.0" "$WORKDIR/doctor.out"; then
+  cat "$WORKDIR/doctor.err" >&2
+  id42_die "doctor did not confirm the image version label"
+fi
+if ! grep -q "OK: id42-work pin is 2db8eaf27c896b5fa9c48e90a511b82171c0cfca" "$WORKDIR/doctor.out"; then
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not confirm the id42-work pin"
 fi

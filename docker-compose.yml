@@ -22,7 +22,7 @@ x-nanobot: &nanobot
       upstream: service:nanobot-upstream
     args:
       # Full commit. A branch name is not a pin. Keep in sync with Dockerfile.
-      ID42_WORK_REF: ${ID42_WORK_REF:-0c082e3e14f259549f0be3807a3dd7d1c6f652e7}
+      ID42_WORK_REF: ${ID42_WORK_REF:-2db8eaf27c896b5fa9c48e90a511b82171c0cfca}
       ID42_WORK_ODOO_REF: ${ID42_WORK_ODOO_REF:-3797544d8a3580657548d000110915578efe87c3}
       ID42_WORK_GITHUB_REF: ${ID42_WORK_GITHUB_REF:-2e2a23d8f64d6c2313523bbf7ee24554fb3a4cb3}
   environment:
@@ -77,7 +77,8 @@ x-nanobot: &nanobot
     - no-new-privileges:true
   labels:
     - org.opencontainers.image.title=id42-agent
-    - org.opencontainers.image.description=Personal nanobot gateway pinned to HKUDS/nanobot v0.4.2, with id42-work
+    - org.opencontainers.image.version=0.1.0
+    - org.opencontainers.image.description=Personal nanobot gateway pinned to HKUDS/nanobot v0.4.2, with id42-work v0.1.0
     - org.opencontainers.image.revision=0dc8679edcc6061fbcdf3de13c7e16000e9d1b65
     - org.opencontainers.image.source=https://github.com/HKUDS/nanobot
     - org.opencontainers.image.licenses=MIT AND Apache-2.0

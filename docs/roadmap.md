@@ -4,7 +4,7 @@ Versions here are id42-agent milestones. They are not nanobot release numbers. T
 
 ## v0.1 — personal agent
 
-This repository. One person, one machine.
+This repository, released as id42-agent 0.1.0. One person, one machine.
 
 - Compose build of nanobot `v0.4.2` at `0dc8679edcc6061fbcdf3de13c7e16000e9d1b65`
 - External Ollama by default, optional local Ollama profile
@@ -12,7 +12,7 @@ This repository. One person, one machine.
 - Telegram long polling with a mandatory allowlist when enabled
 - Shell tool off, workspace restriction on
 - First-boot config that does not overwrite later WebUI edits
-- `id42-work[mcp,postgres,web]` installed in the image, attached over stdio only when `ID42_WORK_ENABLED=true`
+- id42-work v0.1.0 (`id42-work[mcp,postgres,web]`) installed in the image, attached over stdio only when `ID42_WORK_ENABLED=true`
 - SQLite by default, with an optional `postgres` Compose profile
 - `scripts/doctor.sh` and a CI smoke test that checks that the gateway becomes healthy, that `id42-work mcp serve` answers on stdio, and that Postgres can take an approval and one reconciliation
 

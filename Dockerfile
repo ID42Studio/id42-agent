@@ -13,12 +13,23 @@ COPY docker/id42_agent /opt/id42-agent/id42_agent
 ENV PYTHONPATH=/opt/id42-agent
 ENV ID42_WORK_VENV=/opt/id42-work/venv
 
+# id42-agent release. Keep this, the VERSION file, and the Compose label
+# org.opencontainers.image.version on the same string.
+ARG ID42_AGENT_VERSION=0.1.0
+COPY VERSION /opt/id42-agent/VERSION
+
 # Full commits. Override with --build-arg. A branch name is not a pin.
-ARG ID42_WORK_REF=0c082e3e14f259549f0be3807a3dd7d1c6f652e7
+# ID42_WORK_REF is id42-work v0.1.0.
+ARG ID42_WORK_REF=2db8eaf27c896b5fa9c48e90a511b82171c0cfca
 ARG ID42_WORK_ODOO_REF=3797544d8a3580657548d000110915578efe87c3
 ARG ID42_WORK_GITHUB_REF=2e2a23d8f64d6c2313523bbf7ee24554fb3a4cb3
 
 RUN set -eu; \
+    got=$(tr -d '[:space:]' < /opt/id42-agent/VERSION); \
+    if [ "$got" != "$ID42_AGENT_VERSION" ]; then \
+      echo "id42-agent: VERSION is ${got:-missing}, expected ${ID42_AGENT_VERSION}" >&2; \
+      exit 1; \
+    fi; \
     valid_ref() { \
       case "$1" in \
         ""|-*|*[!A-Za-z0-9._-]*) echo "id42-agent: invalid $2" >&2; exit 1 ;; \
@@ -34,7 +45,7 @@ RUN set -eu; \
       "id42-work-odoo @ git+https://github.com/ID42Studio/id42-work-odoo.git@${ID42_WORK_ODOO_REF}" \
       "id42-work-github @ git+https://github.com/ID42Studio/id42-work-github.git@${ID42_WORK_GITHUB_REF}"; \
     uv pip install --python "$ID42_WORK_VENV/bin/python" --no-cache 'httpx>=0.28,<1'; \
-    "$ID42_WORK_VENV/bin/python" -c 'import httpx, id42_work_github, id42_work_odoo; from importlib.metadata import version; assert version("id42-work")=="0.1.0rc2"'; \
+    "$ID42_WORK_VENV/bin/python" -c 'import httpx, id42_work_github, id42_work_odoo; from importlib.metadata import version; assert version("id42-work")=="0.1.0"'; \
     ln -sfn "$ID42_WORK_VENV/bin/id42-work" /usr/local/bin/id42-work; \
     printf '%s\n' "$ID42_WORK_REF" > /opt/id42-agent/ID42_WORK_REF; \
     printf '%s\n' "$ID42_WORK_ODOO_REF" > /opt/id42-agent/ID42_WORK_ODOO_REF; \
@@ -60,5 +71,7 @@ RUN set -eu; \
       echo "id42-agent: authority key material survived the image build" >&2; \
       exit 1; \
     fi
+
+LABEL org.opencontainers.image.version="${ID42_AGENT_VERSION}"
 
 USER root
