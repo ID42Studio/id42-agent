@@ -22,7 +22,7 @@ x-nanobot: &nanobot
       upstream: service:nanobot-upstream
     args:
       # Full commit. A branch name is not a pin. Keep in sync with Dockerfile.
-      ID42_WORK_REF: ${ID42_WORK_REF:-ae07623aa67c0b5d0535cb58f6a2e2b204736e50}
+      ID42_WORK_REF: ${ID42_WORK_REF:-0c082e3e14f259549f0be3807a3dd7d1c6f652e7}
       ID42_WORK_ODOO_REF: ${ID42_WORK_ODOO_REF:-3797544d8a3580657548d000110915578efe87c3}
       ID42_WORK_GITHUB_REF: ${ID42_WORK_GITHUB_REF:-2e2a23d8f64d6c2313523bbf7ee24554fb3a4cb3}
   environment:

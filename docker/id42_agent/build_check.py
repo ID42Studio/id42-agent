@@ -24,6 +24,7 @@ from id42_work import (
     ReconciliationVerdict,
     TrustedActor,
 )
+from pydantic import ValidationError
 from id42_work.mcp import McpCallError, McpCaller, bind_mcp_caller
 
 
@@ -186,6 +187,9 @@ def main() -> None:
 
     notes_path = Path("/tmp/id42-notes-build.jsonl")
     store = host.NoteStore(notes_path)
+    append_spec = next(spec for spec in store.capabilities() if spec.name == host.NOTES_APPEND)
+    if append_spec.result_model is not host.AppendResult:
+        raise SystemExit("notes.append declared no AppendResult")
     operation = uuid4()
     empty = asyncio.run(store.reconcile(_call(operation)))
     if empty.verdict is not ReconciliationVerdict.NOT_APPLIED:
@@ -194,6 +198,14 @@ def main() -> None:
     second = asyncio.run(store.invoke(host.NOTES_APPEND, {"text": "built"}, _call(operation)))
     if first != second or notes_path.read_text(encoding="utf-8").count("\n") != 1:
         raise SystemExit("append was not idempotent")
+    if host.AppendResult.model_validate(first).model_dump() != first:
+        raise SystemExit("append result does not match AppendResult")
+    try:
+        host.AppendResult.model_validate({"record_id": 1})
+    except ValidationError:
+        pass
+    else:
+        raise SystemExit("AppendResult accepted a value that is not the capability payload")
     applied = asyncio.run(store.reconcile(_call(operation)))
     if applied.verdict is not ReconciliationVerdict.APPLIED or applied.result != first:
         raise SystemExit(f"applied probe was {applied}")

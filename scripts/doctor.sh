@@ -429,7 +429,7 @@ rm -f "$key_out"
 
 if [[ -n "$container_id" ]]; then
   # Keep in sync with the Dockerfile default for ID42_WORK_REF.
-  expected_pin=ae07623aa67c0b5d0535cb58f6a2e2b204736e50
+  expected_pin=0c082e3e14f259549f0be3807a3dd7d1c6f652e7
   pin=$("${COMPOSE[@]}" exec -T -u 1000 nanobot-gateway /bin/sh -c 'cat /opt/id42-agent/ID42_WORK_REF' 2>/dev/null || true)
   pin=${pin//$'\r'/}
   pin=${pin//$'\n'/}

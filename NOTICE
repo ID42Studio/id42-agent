@@ -13,7 +13,7 @@ this repository builds.
 
 id42-work is Apache-2.0 and is not relicensed.
 Upstream: https://github.com/ID42Studio/id42-work
-Pinned commit: ae07623aa67c0b5d0535cb58f6a2e2b204736e50
+Pinned commit: 0c082e3e14f259549f0be3807a3dd7d1c6f652e7
 Build arg: ID42_WORK_REF
 
 id42-work-odoo is Apache-2.0.

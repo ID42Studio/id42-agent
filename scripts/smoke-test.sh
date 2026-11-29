@@ -2089,7 +2089,7 @@ if ! grep -q "OK: id42-work lists echo, note, and note.list" "$WORKDIR/doctor.ou
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not confirm the default works"
 fi
-if ! grep -q "OK: id42-work pin is ae07623aa67c0b5d0535cb58f6a2e2b204736e50" "$WORKDIR/doctor.out"; then
+if ! grep -q "OK: id42-work pin is 0c082e3e14f259549f0be3807a3dd7d1c6f652e7" "$WORKDIR/doctor.out"; then
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not confirm the id42-work pin"
 fi
