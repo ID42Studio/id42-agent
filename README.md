@@ -8,12 +8,13 @@ This repository does not fork the agent. It pins one upstream commit, builds tha
 
 | | |
 |---|---|
+| id42-agent | `0.1.0` |
 | Upstream | `HKUDS/nanobot` |
 | Release | `v0.4.2` |
 | Commit | `0dc8679edcc6061fbcdf3de13c7e16000e9d1b65` |
-| ID42 Work | `0c082e3e14f259549f0be3807a3dd7d1c6f652e7` (`id42-work[mcp,postgres,web]`) |
+| ID42 Work | id42-work v0.1.0 (`2db8eaf27c896b5fa9c48e90a511b82171c0cfca`, `id42-work[mcp,postgres,web]`) |
 
-Do not track `main`. There is no official published image. Compose builds the upstream Dockerfile with `NANOBOT_CHANNELS=telegram`, then installs the pinned id42-work commit into a separate virtualenv. Override that commit with the build arg `ID42_WORK_REF`.
+Do not track `main`. There is no official published image. Compose builds the upstream Dockerfile with `NANOBOT_CHANNELS=telegram`, then installs id42-work v0.1.0 into a separate virtualenv. Override that commit with the build arg `ID42_WORK_REF`.
 
 nanobot is MIT licensed (see `NOTICE`). Original files in this repository are Apache-2.0 (`LICENSE`).
 

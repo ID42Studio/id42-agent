@@ -23,6 +23,16 @@ good() {
 
 id42_require_cmd python3 docker
 
+agent_version=""
+if [[ -f "$ROOT/VERSION" ]]; then
+  agent_version=$(tr -d '[:space:]' < "$ROOT/VERSION")
+fi
+if [[ "$agent_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  good "id42-agent ${agent_version}"
+else
+  bad "id42-agent version is ${agent_version:-missing}"
+fi
+
 if ! docker info >/dev/null 2>&1; then
   bad "docker daemon is not reachable"
 else
@@ -428,8 +438,28 @@ fi
 rm -f "$key_out"
 
 if [[ -n "$container_id" ]]; then
+  image_version=$("${COMPOSE[@]}" exec -T -u 1000 nanobot-gateway /bin/sh -c 'tr -d "[:space:]" < /opt/id42-agent/VERSION' 2>/dev/null || true)
+  image_version=${image_version//$'\r'/}
+  image_version=${image_version//$'\n'/}
+  if [[ -z "$agent_version" || "$image_version" != "$agent_version" ]]; then
+    bad "image version is ${image_version:-missing}, expected ${agent_version:-a VERSION file}"
+  else
+    good "image version is ${image_version}"
+  fi
+  image_id=$(docker inspect --format '{{.Image}}' "$container_id" 2>/dev/null || true)
+  label_version=""
+  if [[ -n "$image_id" ]]; then
+    label_version=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$image_id" 2>/dev/null || true)
+  fi
+  label_version=${label_version//$'\r'/}
+  label_version=${label_version//$'\n'/}
+  if [[ -z "$agent_version" || "$label_version" != "$agent_version" ]]; then
+    bad "image label org.opencontainers.image.version is ${label_version:-missing}, expected ${agent_version:-a VERSION file}"
+  else
+    good "image label org.opencontainers.image.version is ${label_version}"
+  fi
   # Keep in sync with the Dockerfile default for ID42_WORK_REF.
-  expected_pin=0c082e3e14f259549f0be3807a3dd7d1c6f652e7
+  expected_pin=2db8eaf27c896b5fa9c48e90a511b82171c0cfca
   pin=$("${COMPOSE[@]}" exec -T -u 1000 nanobot-gateway /bin/sh -c 'cat /opt/id42-agent/ID42_WORK_REF' 2>/dev/null || true)
   pin=${pin//$'\r'/}
   pin=${pin//$'\n'/}
