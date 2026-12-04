@@ -1,13 +1,15 @@
 # id42-agent.
 # Runtime: HKUDS/nanobot v0.4.2 at 0dc8679edcc6061fbcdf3de13c7e16000e9d1b65.
 # There is no official published image. Compose builds the upstream Dockerfile,
-# then Dockerfile installs id42-work[mcp,postgres,web] into a separate virtualenv.
+# then Dockerfile builds the gateway image. Dockerfile.work installs
+# id42-work[mcp,postgres,web] into a second image. The gateway does not
+# contain that virtualenv and does not mount the data volume.
 # nanobot is MIT licensed. id42-work and this repository's own files are Apache-2.0.
 # See NOTICE.
 
 name: id42-agent
 
-x-nanobot: &nanobot
+x-gateway: &gateway
   image: id42-agent-nanobot:0.4.2
   pull_policy: never
   build:
@@ -20,25 +22,64 @@ x-nanobot: &nanobot
       # Compose prints `compose build requires buildx 0.17.0 or later` when
       # Buildx is older. That minimum is buildxMinVersion in Compose.
       upstream: service:nanobot-upstream
-    args:
-      # Full commit. A branch name is not a pin. Keep in sync with Dockerfile.
-      ID42_WORK_REF: ${ID42_WORK_REF:-2db8eaf27c896b5fa9c48e90a511b82171c0cfca}
-      ID42_WORK_ODOO_REF: ${ID42_WORK_ODOO_REF:-3797544d8a3580657548d000110915578efe87c3}
-      ID42_WORK_GITHUB_REF: ${ID42_WORK_GITHUB_REF:-2e2a23d8f64d6c2313523bbf7ee24554fb3a4cb3}
   environment:
     TZ: ${TZ:-America/Sao_Paulo}
     NANOBOT_DOCKER_BOOTSTRAP: "1"
     NANOBOT_WEB_TOKEN: ${NANOBOT_WEB_TOKEN:-}
     # id42-agent name. The entrypoint reads it and does not write it into
     # config.json. When true, tools.exec and tools.cliApps stay off.
+    # The factory, the database URL, and connector secrets are not set here.
     ID42_WORK_ENABLED: ${ID42_WORK_ENABLED:-false}
-    # Factory storage. sqlite is the default. postgres needs the profile below
-    # and ID42_WORK_DATABASE_URL. The URL is a secret; scripts must not print it.
+  volumes:
+    - nanobot-data:/home/nanobot/.nanobot
+    # Socket only. The directory is not the data volume. A read-only mount
+    # makes connect() fail, so this mount is read-write. The directory mode
+    # stops the gateway from replacing the socket inode.
+    - id42-mcp:/run/id42-mcp
+    - ./docker/entrypoint.sh:/id42/entrypoint.sh:ro
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  entrypoint: ["/bin/sh", "/id42/entrypoint.sh"]
+  # Upstream entrypoint starts as root, chowns the data dir, then setpriv
+  # drops to uid 1000. Those three capabilities are the ones that entrypoint
+  # uses. No DAC_OVERRIDE: root in this container cannot read a 0700 tree
+  # owned by another uid, and the store is not mounted here anyway.
+  cap_drop:
+    - ALL
+  cap_add:
+    - CHOWN
+    - SETGID
+    - SETUID
+  security_opt:
+    - no-new-privileges:true
+  labels:
+    - org.opencontainers.image.title=id42-agent
+    - org.opencontainers.image.version=0.1.0
+    - org.opencontainers.image.description=Personal nanobot gateway pinned to HKUDS/nanobot v0.4.2
+    - org.opencontainers.image.revision=0dc8679edcc6061fbcdf3de13c7e16000e9d1b65
+    - org.opencontainers.image.source=https://github.com/HKUDS/nanobot
+    - org.opencontainers.image.licenses=MIT AND Apache-2.0
+
+x-work: &work
+  image: id42-agent-work:0.1.0
+  pull_policy: never
+  build:
+    context: .
+    dockerfile: Dockerfile.work
+    additional_contexts:
+      gateway: service:nanobot-gateway
+    args:
+      # Full commit. A branch name is not a pin. Keep in sync with Dockerfile.work.
+      ID42_WORK_REF: ${ID42_WORK_REF:-2db8eaf27c896b5fa9c48e90a511b82171c0cfca}
+      ID42_WORK_ODOO_REF: ${ID42_WORK_ODOO_REF:-3797544d8a3580657548d000110915578efe87c3}
+      ID42_WORK_GITHUB_REF: ${ID42_WORK_GITHUB_REF:-2e2a23d8f64d6c2313523bbf7ee24554fb3a4cb3}
+  environment:
+    ID42_WORK_FACTORY: ${ID42_WORK_FACTORY:-id42_agent.mcp_host:server}
+    ID42_WORK_PYTHONPATH: ${ID42_WORK_PYTHONPATH:-}
     ID42_WORK_STORAGE: ${ID42_WORK_STORAGE:-sqlite}
     ID42_WORK_DATABASE_URL: ${ID42_WORK_DATABASE_URL:-}
     ID42_WORK_DATABASE_URL_FILE: ${ID42_WORK_DATABASE_URL_FILE:-}
-    # Connectors stay off until the flag is true. Secrets are empty here.
-    # Prefer a mode 0600 file over the inline secret. See docs/id42-work.md.
+    ID42_WORK_AUTHORITY_KEY_PATH: ${ID42_WORK_AUTHORITY_KEY_PATH:-}
     ID42_WORK_ODOO_ENABLED: ${ID42_WORK_ODOO_ENABLED:-false}
     ODOO_URL: ${ODOO_URL:-}
     ODOO_DB: ${ODOO_DB:-}
@@ -57,40 +98,37 @@ x-nanobot: &nanobot
     ID42_WORK_GITHUB_TOKEN_FILE: ${ID42_WORK_GITHUB_TOKEN_FILE:-}
     ID42_WORK_GITHUB_OPERATION_LOG: ${ID42_WORK_GITHUB_OPERATION_LOG:-}
   volumes:
-    - nanobot-data:/home/nanobot/.nanobot
-    # Notes and the authority key for the default factory, plus the SQLite
-    # file when ID42_WORK_STORAGE is sqlite. Outside the agent workspace and
-    # outside any home directory. File tools stay inside the workspace; the
-    # shell tool is off. Postgres executions live on id42-postgres-data.
     - id42-work-data:/var/lib/id42-work
-    - ./docker/entrypoint.sh:/id42/entrypoint.sh:ro
-  extra_hosts:
-    - "host.docker.internal:host-gateway"
-  entrypoint: ["/bin/sh", "/id42/entrypoint.sh"]
-  # Upstream entrypoint starts as root, chowns the data dir, then setpriv
-  # drops to uid 1000. Those three capabilities are the ones that entrypoint
-  # uses (upstream docker-compose.yml cap_add). Nothing else is added.
+    - id42-mcp:/run/id42-mcp
+    - ./docker/work-entrypoint.sh:/id42/work-entrypoint.sh:ro
+  entrypoint: ["/bin/sh", "/id42/work-entrypoint.sh"]
+  # The listener is the process image. An inherited nanobot CMD would start
+  # the gateway. The entrypoint execs this argv after dropping to uid 1001.
+  command: ["/opt/id42-work/venv/bin/python", "-m", "id42_agent.mcp_listen"]
+  # DAC_OVERRIDE and DAC_READ_SEARCH let the root entrypoint chown a store
+  # that an older install left mode 0700 and owned by uid 1000. setpriv
+  # clears the bounding set before the server runs.
   cap_drop:
     - ALL
   cap_add:
     - CHOWN
     - SETGID
     - SETUID
+    - DAC_OVERRIDE
+    - DAC_READ_SEARCH
   security_opt:
     - no-new-privileges:true
   labels:
-    - org.opencontainers.image.title=id42-agent
+    - org.opencontainers.image.title=id42-agent-work
     - org.opencontainers.image.version=0.1.0
-    - org.opencontainers.image.description=Personal nanobot gateway pinned to HKUDS/nanobot v0.4.2, with id42-work v0.1.0
-    - org.opencontainers.image.revision=0dc8679edcc6061fbcdf3de13c7e16000e9d1b65
-    - org.opencontainers.image.source=https://github.com/HKUDS/nanobot
+    - org.opencontainers.image.description=id42-work server for id42-agent, uid 1001
     - org.opencontainers.image.licenses=MIT AND Apache-2.0
 
 services:
   # Build-only base image. It stays in the default project because a newer
   # Compose rejects additional_contexts that point at a profiled service
   # (`unknown service`) during `docker compose config`. The process exits
-  # immediately. `make up` starts only nanobot-gateway.
+  # immediately. `make up` starts the gateway, which waits for id42-work.
   nanobot-upstream:
     image: id42-agent-nanobot-upstream:0.4.2
     pull_policy: never
@@ -103,19 +141,49 @@ services:
     entrypoint: ["true"]
     restart: "no"
 
-  nanobot-gateway:
-    <<: *nanobot
-    # Off the default network so another container there cannot reach the WebUI.
-    # Container listeners stay 8765 and 18790. The host side follows
-    # NANOBOT_WEB_PORT and NANOBOT_GATEWAY_PORT.
+  id42-work:
+    <<: *work
     networks:
-      - id42-store
-    # Optional. With the postgres profile active, wait until Postgres accepts
-    # connections. Without that profile the dependency is skipped.
+      - id42-db
     depends_on:
       postgres:
         condition: service_healthy
         required: false
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "setpriv",
+          "--reuid=id42work",
+          "--regid=id42work",
+          "--init-groups",
+          "/app/.venv/bin/python",
+          "-c",
+          "import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect('/run/id42-mcp/mcp.sock'); s.close()",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+
+  nanobot-gateway:
+    <<: *gateway
+    # Off the default network so another container there cannot reach the WebUI.
+    # Container listeners stay 8765 and 18790. The host side follows
+    # NANOBOT_WEB_PORT and NANOBOT_GATEWAY_PORT. This service is not on
+    # id42-db, so it cannot resolve postgres.
+    networks:
+      - id42-store
+    depends_on:
+      id42-work:
+        condition: service_healthy
+        required: true
     command: ["gateway"]
     restart: unless-stopped
     ports:
@@ -137,7 +205,7 @@ services:
           memory: 256M
 
   nanobot-cli:
-    <<: *nanobot
+    <<: *gateway
     networks:
       - id42-store
     profiles:
@@ -171,15 +239,15 @@ services:
           cpus: "2.0"
           memory: 8G
 
-  # Opt-in Postgres for the default id42-work factory.
-  # Enable with: docker compose --profile postgres up -d
+  # Opt-in Postgres for the id42-work factory. The gateway is not on this
+  # network. Enable with: docker compose --profile postgres up -d
   # Set ID42_WORK_STORAGE=postgres and ID42_WORK_DATABASE_URL before the first
   # init when the MCP server is enabled. Credentials come from the env file.
   # This service publishes no host port. The authority key stays on
   # id42-work-data, not in this database.
   postgres:
     networks:
-      - id42-store
+      - id42-db
     profiles:
       - postgres
     image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
@@ -204,29 +272,31 @@ services:
           cpus: "1.0"
           memory: 512M
 
-  # Opt-in operator UI for approvals and reconciliation. Same image, same
-  # factory, same id42-work-data volume and authority key as the gateway.
-  # id42-work binds 127.0.0.1:8768. The forwarder in this container listens
-  # only on the operator network. id42-work-web-publish is the host port.
+  # Opt-in operator UI. Same factory and same id42-work-data volume as the
+  # id42-work server, and the same uid. It is not on the store network, so
+  # the gateway cannot open the UI port. id42-work binds 127.0.0.1:8768.
+  # The forwarder in this container listens only on the operator network.
+  # id42-work-web-publish is the host port.
   # Enable with:
   #   docker compose --profile id42-work-web up -d id42-work-web-publish
   id42-work-web:
-    <<: *nanobot
+    <<: *work
     profiles:
       - id42-work-web
     entrypoint: ["/bin/sh", "/id42/web-entrypoint.sh"]
+    command: []
     depends_on:
       postgres:
         condition: service_healthy
         required: false
     restart: unless-stopped
-    # Replaces the gateway environment. The operator token stays on this
-    # service. The gateway process does not receive it.
     networks:
-      - id42-store
+      - id42-db
       - id42-operator
     environment:
       ID42_OPERATOR_SUBNET: ${ID42_OPERATOR_SUBNET:-10.42.76.0/24}
+      ID42_WORK_FACTORY: ${ID42_WORK_FACTORY:-id42_agent.mcp_host:server}
+      ID42_WORK_PYTHONPATH: ${ID42_WORK_PYTHONPATH:-}
       ID42_WORK_STORAGE: ${ID42_WORK_STORAGE:-sqlite}
       ID42_WORK_DATABASE_URL: ${ID42_WORK_DATABASE_URL:-}
       ID42_WORK_DATABASE_URL_FILE: ${ID42_WORK_DATABASE_URL_FILE:-}
@@ -259,19 +329,18 @@ services:
       timeout: 5s
       retries: 20
       start_period: 30s
-    security_opt:
-      - no-new-privileges:true
     deploy:
       resources:
         limits:
           cpus: "0.5"
           memory: 512M
 
-  # Host loopback publisher for the operator UI. One network, no secrets,
-  # no data volume. Docker publishes 8767 on 127.0.0.1. The forwarder in
-  # id42-work-web does not listen on the store network.
+  # Host loopback publisher for the operator UI. The gateway image: no
+  # secrets, no data volume, no id42-work virtualenv. Docker publishes
+  # 8767 on 127.0.0.1. The forwarder in id42-work-web does not listen on
+  # the store network, and this container is not attached to it.
   id42-work-web-publish:
-    <<: *nanobot
+    <<: *gateway
     profiles:
       - id42-work-web
     entrypoint: ["/bin/sh", "/id42/web-publish-entrypoint.sh"]
@@ -300,8 +369,6 @@ services:
       - SETGID
       - SETUID
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
     deploy:
       resources:
         limits:
@@ -311,13 +378,19 @@ services:
 volumes:
   nanobot-data:
   id42-work-data:
+  id42-mcp:
   id42-postgres-data:
   ollama-data:
 
 networks:
-  # Gateway, Postgres, Ollama, and the operator UI. Not the default network,
-  # so a container attached only to the project default cannot route here.
+  # Gateway, CLI, and Ollama. Not the default network, so a container
+  # attached only to the project default cannot route here. Not the
+  # database network.
   id42-store: {}
+  # id42-work, the operator UI, and Postgres. Not internal: Odoo and
+  # GitHub need egress, and an internal network would block that. The
+  # gateway is not a member, and Postgres publishes no host port.
+  id42-db: {}
   # Operator UI forwarder and its host publisher. This bridge is not the
   # default network, so a container there cannot route to port 8767.
   # It is not internal: Docker does not publish a host port on an internal

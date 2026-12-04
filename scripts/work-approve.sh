@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Decide a pending approval for the default id42-work factory.
-# Runs `id42-work approvals` inside the gateway. Not an MCP tool.
+# Runs `id42-work approvals` inside the id42-work container. Not an MCP tool.
 # `approve` resumes as the host actor. `reject` does not.
 # The process uses the same authority key file as the MCP server.
 set -euo pipefail
@@ -56,5 +56,5 @@ case "$command" in
     ;;
 esac
 
-# exec cannot run a shell function. id42_gateway_exec execs docker compose.
-id42_gateway_exec "$ENV_FILE" "$ROOT" /usr/local/bin/id42-work "$@"
+# exec cannot run a shell function. id42_work_exec execs docker compose.
+id42_work_exec "$ENV_FILE" "$ROOT" /usr/local/bin/id42-work "$@"

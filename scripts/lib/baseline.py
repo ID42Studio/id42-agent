@@ -10,8 +10,8 @@ entrypoint script is the one allowed bind from a checkout, including when
 that checkout lives under /home (GitHub runners and typical developer clones).
 
 Named volumes are not host home directories. nanobot-data is mounted at
-/home/nanobot/.nanobot. id42-work-data is mounted at /var/lib/id42-work,
-outside the agent workspace and outside any home directory.
+/home/nanobot/.nanobot. The id42-work store is not mounted in this
+container. The MCP socket volume is mounted at /run/id42-mcp.
 """
 
 from __future__ import annotations
@@ -59,11 +59,14 @@ def mount_errors(source: str, destination: str) -> list[str]:
     if destination in {"/home", "/root", "/home/nanobot"}:
         errors.append(f"home directory is mounted ({source} -> {destination})")
         return errors
+    # The store stays in the id42-work container. A mount here would put
+    # the authority key on the gateway filesystem.
+    if destination == "/var/lib/id42-work" or destination.startswith("/var/lib/id42-work/"):
+        errors.append("id42-work store is mounted in the gateway")
     # Named volumes are mounted inside the container. Their source is a
     # Docker volume path, not a host home: nanobot-data at
-    # /home/nanobot/.nanobot, id42-work-data at /var/lib/id42-work.
-    # Reject a bind of the host home (or anything under it) except the
-    # single read-only entrypoint script.
+    # /home/nanobot/.nanobot. Reject a bind of the host home (or anything
+    # under it) except the single read-only entrypoint script.
     if _host_home(source):
         allowed = (
             destination == ENTRYPOINT_DEST and source.endswith(ENTRYPOINT_SUFFIX)
@@ -105,10 +108,13 @@ def security_errors(info: dict, *, environ: Mapping[str, str] | None = None) -> 
                 errors.append(
                     f"{port} is published on host port {host_port or 'unset'}, expected {expected}"
                 )
+    destinations = set()
     for mount in info.get("Mounts") or []:
-        errors.extend(
-            mount_errors(mount.get("Source") or "", mount.get("Destination") or "")
-        )
+        destination = mount.get("Destination") or ""
+        destinations.add(destination)
+        errors.extend(mount_errors(mount.get("Source") or "", destination))
+    if "/run/id42-mcp" not in destinations:
+        errors.append("MCP socket volume is not mounted")
     dropped = _caps(host.get("CapDrop"))
     added = _caps(host.get("CapAdd"))
     if "ALL" not in dropped:

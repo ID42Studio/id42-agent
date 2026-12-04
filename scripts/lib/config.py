@@ -63,6 +63,11 @@ _FACTORY_RE = re.compile(r"\A[A-Za-z_][\w.]*:[A-Za-z_]\w*\Z")
 _DEFAULT_WORK_FACTORY = "id42_agent.mcp_host:server"
 _WORK_TOOL_TIMEOUT = 120
 _IMAGE_PYTHONPATH = "/opt/id42-agent"
+# Keep in sync with docker/id42_agent/mcp_bridge.py. The gateway process
+# runs this command. It copies bytes to the id42-work socket and carries
+# no factory, storage, or secret settings.
+_BRIDGE_COMMAND = "/app/.venv/bin/python"
+_BRIDGE_ARGS = ["-m", "id42_agent.mcp_bridge"]
 _AUTHORITY_ENV = "ID42_WORK_AUTHORITY_KEY_PATH"
 _STORAGE_ENV = "ID42_WORK_STORAGE"
 _DATABASE_ENV = "ID42_WORK_DATABASE_URL"
@@ -601,109 +606,73 @@ def _field_list_errors(raw: str, read_models: list[str], errors: list[str]) -> N
 
 
 def _work_server(env: dict[str, str]) -> dict[str, object] | None:
-    """Stdio MCP server block, or None when ID42 Work is left off."""
+    """Socket-bridge MCP block, or None when ID42 Work is left off.
+
+    Factory, Python path, storage, and connector settings are validated
+    here and then discarded. They belong to the id42-work container, not
+    to the gateway's config.json.
+    """
     enabled = _parse_bool("ID42_WORK_ENABLED", env["ID42_WORK_ENABLED"] or "false")
     factory_raw = env["ID42_WORK_FACTORY"]
     pythonpath_raw = env["ID42_WORK_PYTHONPATH"]
-    key_path = _authority_key_path(env.get(_AUTHORITY_ENV, ""))
-    storage, database_file = _storage_choice(
+    _authority_key_path(env.get(_AUTHORITY_ENV, ""))
+    _storage_choice(
         env.get(_STORAGE_ENV, ""),
         env.get(_DATABASE_ENV, ""),
         env.get(_DATABASE_FILE_ENV, ""),
     )
+    if factory_raw.strip():
+        _work_factory(factory_raw)
+    if pythonpath_raw.strip():
+        _work_pythonpath(pythonpath_raw)
     if not enabled:
-        if factory_raw.strip():
-            _work_factory(factory_raw)
-        if pythonpath_raw.strip():
-            _work_pythonpath(pythonpath_raw)
         return None
-    # nanobot's stdio client inherits PATH and HOME, not the gateway environment.
-    # The default factory is imported from /opt/id42-agent. An unset key path
-    # stays out of this map: the factory then uses /var/lib/id42-work/authority.key.
-    # SQLite is the default, so those keys stay out of the map unless Postgres
-    # is selected. The database URL is not written. The child receives a
-    # mode 0600 file path and reads the URL from that file.
-    server_env = {"PYTHONPATH": _work_pythonpath(pythonpath_raw) or _IMAGE_PYTHONPATH}
-    if key_path:
-        server_env[_AUTHORITY_ENV] = key_path
-    if storage == _STORAGE_POSTGRES:
-        server_env[_STORAGE_ENV] = _STORAGE_POSTGRES
-        server_env[_DATABASE_FILE_ENV] = database_file
-    server_env.update(_connector_server_env(env))
-    server: dict[str, object] = {
-        "command": "id42-work",
-        "args": ["mcp", "serve", "--factory", _work_factory(factory_raw)],
+    _work_factory(factory_raw)
+    _work_pythonpath(pythonpath_raw)
+    _connector_server_env(env)
+    return {
+        "command": _BRIDGE_COMMAND,
+        "args": list(_BRIDGE_ARGS),
         "toolTimeout": _WORK_TOOL_TIMEOUT,
-        "env": server_env,
     }
-    return server
 
 
 def mcp_server_errors(server: object) -> list[str]:
-    """Reject anything other than the stdio ``id42-work mcp serve`` command."""
+    """Reject anything other than the socket bridge command."""
     label = "tools.mcpServers.id42-work"
     if not isinstance(server, dict):
         return [f"{label} is not an object"]
     errors: list[str] = []
-    if server.get("command") != "id42-work":
-        errors.append(f"{label}.command must be id42-work")
+    if server.get("command") != _BRIDGE_COMMAND:
+        errors.append(f"{label}.command must be {_BRIDGE_COMMAND}")
     url = server.get("url")
     if isinstance(url, str) and url.strip():
-        errors.append(f"{label}.url must stay empty; the server is stdio only")
+        errors.append(f"{label}.url must stay empty; the server is the socket bridge")
     elif url not in (None, ""):
-        errors.append(f"{label}.url must stay empty; the server is stdio only")
+        errors.append(f"{label}.url must stay empty; the server is the socket bridge")
     transport = server.get("type")
     if transport not in (None, "stdio"):
         errors.append(f"{label}.type must be stdio or omitted")
     args = server.get("args")
-    if (
-        not isinstance(args, list)
-        or len(args) != 4
-        or args[:3] != ["mcp", "serve", "--factory"]
-        or not isinstance(args[3], str)
-        or _factory_error(args[3])
-    ):
-        errors.append(f"{label}.args must be mcp serve --factory module:callable")
-    elif "--http" in args:
+    if args != _BRIDGE_ARGS:
+        errors.append(f"{label}.args must be -m id42_agent.mcp_bridge")
+    if isinstance(args, list) and "--http" in args:
         errors.append(f"{label} must not pass --http")
     timeout = server.get("toolTimeout", _WORK_TOOL_TIMEOUT)
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:
         errors.append(f"{label}.toolTimeout must be a positive integer")
     extra_env = server.get("env")
-    if extra_env is not None and (
-        not isinstance(extra_env, dict)
-        or any(not isinstance(key, str) or not isinstance(item, str) for key, item in extra_env.items())
+    if extra_env is None:
+        return errors
+    if not isinstance(extra_env, dict) or any(
+        not isinstance(key, str) or not isinstance(item, str) for key, item in extra_env.items()
     ):
         errors.append(f"{label}.env must be a map of strings")
-        extra_env = None
-    factory = args[3] if isinstance(args, list) and len(args) == 4 else ""
-    pythonpath = ""
-    if isinstance(extra_env, dict):
-        pythonpath = extra_env.get("PYTHONPATH", "")
-    if isinstance(factory, str) and factory.startswith("id42_agent.") and (
-        not isinstance(pythonpath, str) or _IMAGE_PYTHONPATH not in pythonpath.split(":")
-    ):
+        return errors
+    if extra_env:
         errors.append(
-            f"{label}.env.PYTHONPATH must include {_IMAGE_PYTHONPATH} "
-            "so the image factory can be imported"
+            f"{label}.env must be empty; factory, storage, and secrets stay in the id42-work container"
         )
-    if isinstance(pythonpath, str) and pythonpath:
-        for part in pythonpath.split(":"):
-            if not part.startswith("/") or ".." in part.split("/"):
-                errors.append(f"{label}.env.PYTHONPATH must be absolute paths")
-                break
-    if isinstance(extra_env, dict) and _AUTHORITY_ENV in extra_env:
-        key_error = _authority_key_error(extra_env[_AUTHORITY_ENV].strip())
-        if key_error:
-            errors.append(f"{label}.env.{key_error}")
-    if isinstance(extra_env, dict) and "ID42_WORK_WEB_TOKEN" in extra_env:
-        errors.append(f"{label}.env must not carry ID42_WORK_WEB_TOKEN")
-    if isinstance(extra_env, dict):
-        string_env = {key: value for key, value in extra_env.items() if isinstance(value, str)}
-        for item in _mcp_storage_errors(string_env):
-            errors.append(f"{label}.env: {item}")
-        for item in connector_errors(string_env):
-            errors.append(f"{label}.env: {item}")
     return errors
 
 
@@ -773,7 +742,8 @@ def build_config(env: dict[str, str]) -> dict[str, object]:
     work_server = _work_server(picked)
     if work_server is not None:
         # cliApps runs a subprocess. Its upstream default is on when the key
-        # is omitted. Force it off with the shell while the server shares uid 1000.
+        # is omitted. Force it off with the shell. The server is in another
+        # container; a shell here can still read the session and speak MCP.
         tools["cliApps"] = {"enable": False}
         tools["mcpServers"] = {"id42-work": work_server}
 

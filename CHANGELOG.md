@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- While id42-work is enabled, `tools.exec.enable` and `tools.cliApps.enable` are forced off at startup and again whenever nanobot loads or saves `config.json`. A WebUI save cannot turn them back on. `NANOBOT_TOOLS__EXEC__ENABLE` and `NANOBOT_TOOLS__CLI_APPS__ENABLE` are ignored. File tools cannot read the authority key, its lock, or the connector secret files, and cannot modify the program files that hold the lock. Doctor fails when the shell is enabled together with id42-work. The gateway and the id42-work server still share uid 1000. A later change runs that server in its own container.
+- The id42-work server runs in its own container, image `id42-agent-work:0.1.0`, as uid 1001. The gateway image no longer contains `/opt/id42-work`. The authority key, the secret files, the notes log, and the SQLite file are mounted only in the id42-work container. Postgres is on the `id42-db` network, which the gateway does not join. nanobot reaches the server through a Unix socket on the `id42-mcp` volume. The gateway command is the socket bridge. An existing `tools.mcpServers.id42-work` block is rewritten to that bridge on gateway start, and its `env` map is removed. Operator scripts and the operator UI run in the id42-work image as uid 1001. Doctor checks that the gateway cannot see the store. The shell lock from the previous change stays: a gateway shell can still read the session and speak MCP.
+- While id42-work is enabled, `tools.exec.enable` and `tools.cliApps.enable` are forced off at startup and again whenever nanobot loads or saves `config.json`. A WebUI save cannot turn them back on. `NANOBOT_TOOLS__EXEC__ENABLE` and `NANOBOT_TOOLS__CLI_APPS__ENABLE` are ignored. File tools cannot read the authority key, its lock, or the connector secret files, and cannot modify the program files that hold the lock. Doctor fails when the shell is enabled together with id42-work.
+
+### Changed
+
+- Existing installs need a rebuild of both images and one start of `id42-work` so the data volume is chowned from uid 1000 to uid 1001. Do not use `docker compose down -v`. See [installation.md](docs/installation.md#upgrade-an-existing-volume).
 
 ## [0.1.0] - 2026-11-28
 

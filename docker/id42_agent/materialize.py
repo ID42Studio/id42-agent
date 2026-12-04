@@ -1,8 +1,8 @@
 """Write inline secrets to mode 0600 files on the data volume.
 
-``config.json`` stores the file path. The stdio child reads that path and
-does not receive the secret in its environment map. An operator-supplied
-``*_FILE`` is left untouched. This module never prints secret values.
+The id42-work container reads the file. ``config.json`` in the gateway does
+not store the path. An operator-supplied ``*_FILE`` is left untouched.
+This module never prints secret values.
 """
 
 from __future__ import annotations
@@ -41,20 +41,20 @@ def _one_line(value: str, label: str) -> str:
     return text
 
 
-def _nanobot_owner() -> tuple[int, int] | None:
+def _work_owner() -> tuple[int, int] | None:
     if os.geteuid() != 0:
         return None
     try:
-        user = pwd.getpwnam("nanobot")
+        user = pwd.getpwnam("id42work")
     except KeyError:
-        raise SystemExit("id42-agent: user nanobot is missing") from None
+        raise SystemExit("id42-agent: user id42work is missing") from None
     return user.pw_uid, user.pw_gid
 
 
 def write_secret_file(path: Path, value: str) -> None:
     """Create or replace ``path`` as a regular mode 0600 file.
 
-    A symlink is refused. Root chowns the file to ``nanobot``.
+    A symlink is refused. Root chowns the file to ``id42work``.
     """
     if path.is_symlink():
         raise SystemExit(f"id42-agent: {path.name} is a symlink")
@@ -75,7 +75,7 @@ def write_secret_file(path: Path, value: str) -> None:
         os.fchmod(descriptor, 0o600)
     finally:
         os.close(descriptor)
-    owner = _nanobot_owner()
+    owner = _work_owner()
     if owner is not None:
         uid, gid = owner
         os.chown(directory, uid, gid)
@@ -122,30 +122,29 @@ def materialize(env: Mapping[str, str] | None = None, *, directory: Path | None 
     return written
 
 
-def _become_nanobot() -> None:
-    """Switch to uid 1000 before creating secret files.
+def _become_work_user() -> None:
+    """Switch to uid 1001 before creating secret files.
 
-    The container keeps only ``CHOWN``, ``SETGID``, and ``SETUID``. After the
-    entrypoint makes ``/var/lib/id42-work`` mode ``0700`` and owned by
-    ``nanobot``, root cannot search that directory. The files have to be
-    created as uid 1000.
+    After the entrypoint makes ``/var/lib/id42-work`` mode ``0700`` and owned
+    by ``id42work``, a process without ``CAP_DAC_OVERRIDE`` cannot search
+    that directory. The files have to be created as uid 1001.
     """
     if os.geteuid() != 0:
         return
     try:
-        user = pwd.getpwnam("nanobot")
+        user = pwd.getpwnam("id42work")
     except KeyError:
-        raise SystemExit("id42-agent: user nanobot is missing") from None
+        raise SystemExit("id42-agent: user id42work is missing") from None
     try:
         os.initgroups(user.pw_name, user.pw_gid)
         os.setgid(user.pw_gid)
         os.setuid(user.pw_uid)
     except OSError as exc:
-        raise SystemExit(f"id42-agent: cannot switch to nanobot: {exc.strerror}") from None
+        raise SystemExit(f"id42-agent: cannot switch to id42work: {exc.strerror}") from None
 
 
 def main() -> None:
-    _become_nanobot()
+    _become_work_user()
     materialize()
 
 

@@ -1,12 +1,13 @@
-"""Keep the nanobot shell off while the id42-work server shares uid 1000.
+"""Keep the nanobot shell off while id42-work is configured.
 
-The gateway and the id42-work server run as the same user. A shell, or the
-CLI-apps runner, could read the authority key and the secret files. This
-module is imported from a site-packages ``.pth`` in the nanobot interpreter,
-including after ``os.execv`` restarts that skip ``docker/entrypoint.sh``.
+The id42-work server runs in another container as uid 1001. The authority
+key is not mounted here. The lock stays anyway. A shell in this container
+can read the session and speak MCP through the socket bridge, and file
+tools must not rewrite this hook. This module is imported from a
+site-packages ``.pth`` in the nanobot interpreter, including after
+``os.execv`` restarts that skip ``docker/entrypoint.sh``.
 
-The id42-work interpreter does not load that ``.pth``. Operator scripts keep
-using the key file.
+The id42-work interpreter does not load that ``.pth``.
 """
 
 from __future__ import annotations
@@ -75,13 +76,13 @@ _TARGETS = frozenset(
 
 EXPLANATION = (
     "id42-work is enabled, so tools.exec.enable and tools.cliApps.enable "
-    "are forced off. The gateway and the id42-work server share uid 1000, "
-    "and a shell could read the authority key and the secret files. "
-    "A WebUI save or a process reload cannot turn those tools on."
+    "are forced off. A shell in this container can still read the session "
+    "and speak to id42-work. A WebUI save or a process reload cannot turn "
+    "those tools on."
 )
 SHELL_REFUSAL = (
     "Error: the shell is off while id42-work is enabled. "
-    "It would run as the same user as the authority key."
+    "A shell in this container can still reach the session and the MCP bridge."
 )
 FILE_REFUSAL = (
     "This path is unavailable while id42-work is enabled. "
@@ -497,10 +498,11 @@ def _requests_shell(values: object) -> bool:
 
 
 def tighten_store(store: Path, extra_files: Iterable[Path]) -> None:
-    """Make the store private to uid 1000. Skip symlinks so chmod cannot follow them.
+    """Make a store that is actually mounted here private to its owner.
 
-    Mode 0600 does not hide a file from the user who owns it. The file-tool
-    guard is what stops that user. This only removes access for other uids.
+    The gateway image does not mount the store. When the path is absent this
+    returns without creating it. Mode 0600 does not hide a file from the user
+    who owns it. The file-tool guard is what stops that user.
     """
     if not store.exists() and not store.is_symlink():
         return

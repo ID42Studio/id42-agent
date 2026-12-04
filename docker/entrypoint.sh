@@ -3,19 +3,13 @@
 # Upstream docker bootstrap would otherwise create a config that leaves
 # tools.exec.enable on and tools.restrictToWorkspace off. id42-agent renders
 # that file once, from scripts/bootstrap.sh, and does not overwrite it later.
+#
+# This container does not mount the id42-work store. The authority key, the
+# secret files, and the database stay in the id42-work container. An old
+# stdio MCP block is rewritten to the socket bridge. The shell lock stays
+# on as defense in depth: a shell here can still read the session and speak
+# MCP.
 set -eu
-
-# The id42-work store is a named volume, not the agent workspace. Root can
-# chown it (CAP_CHOWN). chmod only succeeds while root still owns the
-# directory; after the first boot it is already mode 700 and owned by nanobot.
-# The authority key file is created later by the factory, as uid 1000, mode
-# 0600. Do not create it here. This process is root and must not write key
-# material.
-store=/var/lib/id42-work
-if [ -d "$store" ]; then
-    chmod 700 "$store" 2>/dev/null || true
-    chown nanobot:nanobot "$store"
-fi
 
 dir="${HOME:-/home/nanobot}/.nanobot"
 if [ ! -f "$dir/config.json" ]; then
@@ -24,20 +18,22 @@ if [ ! -f "$dir/config.json" ]; then
     exit 1
 fi
 
-# Inline database and connector secrets become mode 0600 files. config.json
-# already holds the paths. This does not write the authority key. The module
-# switches to uid 1000: this process has no DAC_OVERRIDE, so it cannot search
-# the mode 0700 store after the chown above.
-if ! /app/.venv/bin/python -m id42_agent.materialize; then
-    echo "id42-agent: could not store inline secrets as files." >&2
-    exit 1
-fi
+# config.json is mode 0600 and owned by uid 1000. This process is root and
+# has no CAP_DAC_OVERRIDE, so the module switches to uid 1000 before reading
+# the file. A missing id42-work server is left missing.
+transport_status=$(/app/.venv/bin/python -m id42_agent.mcp_transport --apply) || exit 1
+case "$transport_status" in
+    rewritten|unchanged|absent) ;;
+    *)
+        echo "id42-agent: unexpected MCP transport status." >&2
+        exit 1
+        ;;
+esac
 
-# The id42-work server shares uid 1000 with the gateway. Force the shell and
-# the CLI-apps runner off when that server is configured, then drop the
-# nanobot env vars that would turn them back on. A later os.execv restart
-# inherits the cleaned environment. The .pth hook enforces the same rule
-# when this script does not run again.
+# Force the shell and the CLI-apps runner off when id42-work is configured,
+# then drop the nanobot env vars that would turn them back on. A later
+# os.execv restart inherits the cleaned environment. The .pth hook enforces
+# the same rule when this script does not run again.
 lock_status=$(/app/.venv/bin/python /opt/id42-agent/id42_agent/exec_lock.py --apply) || exit 1
 case "$lock_status" in
     active)

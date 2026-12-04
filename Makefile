@@ -6,10 +6,10 @@ init:
 	./scripts/bootstrap.sh
 
 build:
-	$(COMPOSE) build nanobot-upstream nanobot-gateway
+	$(COMPOSE) build nanobot-upstream nanobot-gateway id42-work
 
 up: init
-	$(COMPOSE) up -d nanobot-gateway
+	$(COMPOSE) up -d id42-work nanobot-gateway
 
 down:
 	$(COMPOSE) down

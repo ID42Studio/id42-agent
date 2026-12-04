@@ -11,3 +11,7 @@ services:
     build: !reset null
   nanobot-upstream:
     build: !reset null
+  id42-work:
+    build: !reset null
+  id42-work-web:
+    build: !reset null
