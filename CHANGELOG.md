@@ -7,17 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
+id42-agent `0.2.0` is recorded in `VERSION`, in the image labels
+`org.opencontainers.image.version` on the gateway and work images, in the
+local image tag `id42-agent-work:0.2.0`, and in `scripts/doctor.sh` (via the
+`VERSION` file). The gateway image build still refuses a `VERSION` file that
+does not match that label. When the gateway is running, doctor requires
+`/opt/id42-agent/VERSION` and the container label to match the host
+`VERSION` file.
+
 ### Security
 
-- The id42-work server runs in its own container, image `id42-agent-work:0.1.0`, as uid 1001. The gateway image no longer contains `/opt/id42-work`. The authority key, the secret files, the notes log, and the SQLite file are mounted only in the id42-work container. Postgres is on the `id42-db` network, which the gateway does not join. nanobot reaches the server through a Unix socket on the `id42-mcp` volume. The gateway command is the socket bridge. An existing `tools.mcpServers.id42-work` block is rewritten to that bridge on gateway start, and its `env` map is removed. Operator scripts and the operator UI run in the id42-work image as uid 1001. Doctor checks that the gateway cannot see the store. The shell lock from the previous change stays: a gateway shell can still read the session and speak MCP.
-- While id42-work is enabled, `tools.exec.enable` and `tools.cliApps.enable` are forced off at startup and again whenever nanobot loads or saves `config.json`. A WebUI save cannot turn them back on. `NANOBOT_TOOLS__EXEC__ENABLE` and `NANOBOT_TOOLS__CLI_APPS__ENABLE` are ignored. File tools cannot read the authority key, its lock, or the connector secret files, and cannot modify the program files that hold the lock. Doctor fails when the shell is enabled together with id42-work.
+- While id42-work is enabled, `tools.exec.enable` and `tools.cliApps.enable`
+  are forced off at startup and again whenever nanobot loads or saves
+  `config.json`. A WebUI save cannot turn them back on.
+  `NANOBOT_TOOLS__EXEC__ENABLE` and `NANOBOT_TOOLS__CLI_APPS__ENABLE` are
+  ignored. The entrypoint runs `id42_agent.exec_lock --apply`. A `.pth` hook
+  in the nanobot virtualenv rejects WebUI saves that enable those tools and
+  denies `exec`, `run_cli_app`, and `rg`. File tools cannot read the
+  authority key, its lock, or the connector secret files, and cannot modify
+  the program files that hold the lock. Doctor fails when the shell is
+  enabled together with id42-work. (PR #16)
+- The id42-work server runs in its own container, image
+  `id42-agent-work:0.2.0`, as uid 1001. The gateway image no longer contains
+  `/opt/id42-work`. The authority key, the secret files, the notes log, and
+  the SQLite file are mounted only in the id42-work container. Postgres is
+  on the `id42-db` network, which the gateway does not join. nanobot reaches
+  the server through a Unix socket on the `id42-mcp` volume at
+  `/run/id42-mcp`, via `id42_agent.mcp_bridge`. The gateway command is the
+  socket bridge. An existing `tools.mcpServers.id42-work` block is rewritten
+  to that bridge on gateway start, and its `env` map is removed. Operator
+  scripts and the operator UI run in the id42-work image as uid 1001. Doctor
+  checks that the gateway cannot see the store. The shell lock from PR #16
+  stays: a gateway shell can still read the session and speak MCP. (PR #17)
 
 ### Changed
 
-- Existing installs need a rebuild of both images and one start of `id42-work` so the data volume is chowned from uid 1000 to uid 1001. Do not use `docker compose down -v`. See [installation.md](docs/installation.md#upgrade-an-existing-volume).
 - Pin `id42-work-odoo` and `id42-work-github` to their 0.1.0 releases
-  (`189d96339d6d507def6c97faa6aefeb275e5f722` and `5f169ae117b59e433c2f8928405f8e3c3136ca19`). Both now depend on id42-work `v0.1.0`, the same
-  commit this image installs, instead of an untagged pre-release commit.
+  (`189d96339d6d507def6c97faa6aefeb275e5f722` and
+  `5f169ae117b59e433c2f8928405f8e3c3136ca19`). Both now depend on id42-work
+  `v0.1.0`, the same commit this image installs, instead of an untagged
+  pre-release commit. (PR #15)
+
+### Upgrading from 0.1.0
+
+Existing installs need a rebuild of both images and one start of `id42-work`
+so the data volume is chowned from uid 1000 to uid 1001. Do not use
+`docker compose down -v`. See
+[installation.md](docs/installation.md#upgrade-an-existing-volume).
+
+```bash
+docker compose build nanobot-upstream nanobot-gateway id42-work
+docker compose down
+# Move any factory, storage, and secret paths that lived only in
+# tools.mcpServers.id42-work.env into .env (ID42_WORK_FACTORY,
+# ID42_WORK_PYTHONPATH, ID42_WORK_STORAGE, ID42_WORK_DATABASE_URL or
+# ID42_WORK_DATABASE_URL_FILE, ID42_WORK_AUTHORITY_KEY_PATH).
+docker compose up -d
+```
+
+`down` without `-v` keeps `nanobot-data`, `id42-work-data`, and
+`id42-postgres-data`. The gateway entrypoint rewrites
+`tools.mcpServers.id42-work` to the socket bridge and drops the `env` map.
+`scripts/work-approve.sh`, `scripts/work-reconcile.sh`, and
+`scripts/work-rotate-key.sh` now run inside the id42-work container. After
+the first start, restart the gateway if you restarted only id42-work, so
+nanobot opens the socket again.
 
 ## [0.1.0] - 2026-11-28
 

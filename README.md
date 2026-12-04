@@ -8,7 +8,7 @@ This repository does not fork the agent. It pins one upstream commit, builds tha
 
 | | |
 |---|---|
-| id42-agent | `0.1.0` |
+| id42-agent | `0.2.0` |
 | Upstream | `HKUDS/nanobot` |
 | Release | `v0.4.2` |
 | Commit | `0dc8679edcc6061fbcdf3de13c7e16000e9d1b65` |
@@ -75,7 +75,7 @@ curl --fail http://127.0.0.1:18790/health
 | | Make | Compose |
 |---|---|---|
 | Init | `make init` | `./scripts/bootstrap.sh` |
-| Build | `make build` | `docker compose build nanobot-upstream nanobot-gateway` |
+| Build | `make build` | `docker compose build nanobot-upstream nanobot-gateway id42-work` |
 | Start | `make up` | `docker compose up -d nanobot-gateway` |
 | Stop | `make down` | `docker compose down` |
 | Restart | `make restart` | `docker compose restart nanobot-gateway` |

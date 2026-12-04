@@ -54,14 +54,14 @@ x-gateway: &gateway
     - no-new-privileges:true
   labels:
     - org.opencontainers.image.title=id42-agent
-    - org.opencontainers.image.version=0.1.0
+    - org.opencontainers.image.version=0.2.0
     - org.opencontainers.image.description=Personal nanobot gateway pinned to HKUDS/nanobot v0.4.2
     - org.opencontainers.image.revision=0dc8679edcc6061fbcdf3de13c7e16000e9d1b65
     - org.opencontainers.image.source=https://github.com/HKUDS/nanobot
     - org.opencontainers.image.licenses=MIT AND Apache-2.0
 
 x-work: &work
-  image: id42-agent-work:0.1.0
+  image: id42-agent-work:0.2.0
   pull_policy: never
   build:
     context: .
@@ -120,7 +120,7 @@ x-work: &work
     - no-new-privileges:true
   labels:
     - org.opencontainers.image.title=id42-agent-work
-    - org.opencontainers.image.version=0.1.0
+    - org.opencontainers.image.version=0.2.0
     - org.opencontainers.image.description=id42-work server for id42-agent, uid 1001
     - org.opencontainers.image.licenses=MIT AND Apache-2.0
 
