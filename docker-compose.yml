@@ -29,6 +29,9 @@ x-nanobot: &nanobot
     TZ: ${TZ:-America/Sao_Paulo}
     NANOBOT_DOCKER_BOOTSTRAP: "1"
     NANOBOT_WEB_TOKEN: ${NANOBOT_WEB_TOKEN:-}
+    # id42-agent name. The entrypoint reads it and does not write it into
+    # config.json. When true, tools.exec and tools.cliApps stay off.
+    ID42_WORK_ENABLED: ${ID42_WORK_ENABLED:-false}
     # Factory storage. sqlite is the default. postgres needs the profile below
     # and ID42_WORK_DATABASE_URL. The URL is a secret; scripts must not print it.
     ID42_WORK_STORAGE: ${ID42_WORK_STORAGE:-sqlite}

@@ -24,7 +24,7 @@ The default factory is `id42_agent.mcp_host:server`. `ID42_WORK_STORAGE` selects
 
 `scripts/bootstrap.sh` may create `config.json` only when it is missing. It must not overwrite a file the WebUI has edited. If you add a field, existing volumes keep the old file until the operator edits it or deletes it.
 
-The wrapper `docker/entrypoint.sh` must keep refusing to start without that file. Upstream bootstrap would otherwise write a config with `tools.exec.enable` left at its default `true` and `tools.restrictToWorkspace` left at `false`.
+The wrapper `docker/entrypoint.sh` must keep refusing to start without that file. Upstream bootstrap would otherwise write a config with `tools.exec.enable` left at its default `true` and `tools.restrictToWorkspace` left at `false`. When id42-work is enabled, that wrapper and `id42_agent.exec_lock` keep `tools.exec.enable` and `tools.cliApps.enable` false. A WebUI save cannot turn them on. Do not drop that lock while the server shares uid 1000 with the gateway.
 
 ## Secrets
 

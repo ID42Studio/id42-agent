@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- While id42-work is enabled, `tools.exec.enable` and `tools.cliApps.enable` are forced off at startup and again whenever nanobot loads or saves `config.json`. A WebUI save cannot turn them back on. `NANOBOT_TOOLS__EXEC__ENABLE` and `NANOBOT_TOOLS__CLI_APPS__ENABLE` are ignored. File tools cannot read the authority key, its lock, or the connector secret files, and cannot modify the program files that hold the lock. Doctor fails when the shell is enabled together with id42-work. The gateway and the id42-work server still share uid 1000. A later change runs that server in its own container.
+
 ## [0.1.0] - 2026-11-28
 
 First release of id42-agent. It is a personal, self-hosted distribution of

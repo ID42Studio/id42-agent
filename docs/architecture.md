@@ -27,6 +27,8 @@ flowchart LR
 
 `nanobot-gateway` is the upstream image at commit `0dc8679edcc6061fbcdf3de13c7e16000e9d1b65`, started with `gateway`. `docker/entrypoint.sh` chowns the id42-work store when that directory is mounted, refuses to start when `config.json` is missing, then execs upstream `entrypoint.sh`. That script drops to uid 1000 and, because `NANOBOT_DOCKER_BOOTSTRAP=1`, notices the existing file and does not rewrite it (`nanobot/cli/docker_bootstrap.py`).
 
+When `ID42_WORK_ENABLED` is true, or the file already contains `tools.mcpServers.id42-work`, the entrypoint runs `python /opt/id42-agent/id42_agent/exec_lock.py --apply` as uid 1000. That rewrites `tools.exec.enable` and `tools.cliApps.enable` to false and logs why. It then unsets `NANOBOT_TOOLS__EXEC__ENABLE` and `NANOBOT_TOOLS__CLI_APPS__ENABLE` so the process, and an `os.execv` restart, does not see them. A `.pth` in the nanobot virtualenv imports `id42_agent.exec_lock` on every start of that interpreter, including a restart that skips the entrypoint. The hook forces the same flags in `load_config` and `save_config`, rejects a WebUI patch that turns them on, refuses to register `exec`, `run_cli_app`, and `rg`, and denies file-tool reads of the authority key and the secret files. `/opt/id42-agent` is root-owned and not writable by uid 1000. The id42-work interpreter does not load the `.pth`.
+
 The image directory `/home/nanobot/.nanobot` is owned by uid 1000. With every capability dropped except `CHOWN`, `SETGID`, and `SETUID`, root cannot write that directory. Bootstrap `chown`s it to `nanobot` (the same `CHOWN` capability the upstream entrypoint uses) and writes `config.json` as uid 1000.
 
 `nanobot-cli` is the same image under profile `cli`. Its default command is `status`. Pass another nanobot command as arguments to `docker compose run`.
@@ -72,7 +74,8 @@ Every key below exists at `0dc8679edcc6061fbcdf3de13c7e16000e9d1b65`. Line numbe
 | `channels.telegram.mode` | `TelegramConfig.mode`, `telegram/runtime.py:455` | `polling` |
 | `channels.telegram.allowFrom` | `TelegramConfig.allow_from`, `telegram/runtime.py:456` | `TELEGRAM_ALLOWED_USERS` |
 | `tools.restrictToWorkspace` | `ToolsConfig.restrict_to_workspace`, `schema.py:438` | `true` |
-| `tools.exec.enable` | `ExecToolConfig.enable`, `nanobot/agent/tools/shell_config.py:11` | `false` |
+| `tools.exec.enable` | `ExecToolConfig.enable`, `nanobot/agent/tools/shell_config.py:11` | `false`. While id42-work is enabled, the entrypoint and `id42_agent.exec_lock` keep this false |
+| `tools.cliApps.enable` | `CliAppsToolConfig.enable`, `nanobot/agent/tools/cli_apps_config.py:8` | `false` when `ID42_WORK_ENABLED=true`. Omitted when id42-work is off, so the upstream default stays. The entrypoint also writes false when an existing file has the id42-work server |
 | `tools.webuiAllowRemotePackageInstall` | `ToolsConfig.webui_allow_remote_package_install`, `schema.py:448` | `false` |
 | `tools.mcpServers.id42-work.command` | `MCPServerConfig.command`, `schema.py:415` | constant `id42-work`, only when `ID42_WORK_ENABLED=true` |
 | `tools.mcpServers.id42-work.args` | `MCPServerConfig.args`, `schema.py:416` | `mcp`, `serve`, `--factory`, then `ID42_WORK_FACTORY` or `id42_agent.mcp_host:server` |

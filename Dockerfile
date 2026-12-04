@@ -52,7 +52,7 @@ RUN set -eu; \
     printf '%s\n' "$ID42_WORK_GITHUB_REF" > /opt/id42-agent/ID42_WORK_GITHUB_REF; \
     mkdir -p /var/lib/id42-work; \
     chmod 700 /var/lib/id42-work; \
-    chown -R nanobot:nanobot /opt/id42-work /opt/id42-agent /var/lib/id42-work; \
+    chown -R nanobot:nanobot /opt/id42-work /var/lib/id42-work; \
     ID42_WORK_STORE=/tmp/id42-work-build.sqlite PYTHONPATH=/opt/id42-agent \
       "$ID42_WORK_VENV/bin/python" -m id42_agent.build_check; \
     "$ID42_WORK_VENV/bin/id42-work" approvals approve --help >/dev/null; \
@@ -70,7 +70,39 @@ RUN set -eu; \
     if [ -e /var/lib/id42-work/authority.key ] || [ -e /var/lib/id42-work/authority.key.lock ]; then \
       echo "id42-agent: authority key material survived the image build" >&2; \
       exit 1; \
-    fi
+    fi; \
+    chown -R root:root /opt/id42-agent; \
+    chmod -R a+rX,a-w /opt/id42-agent
+
+# The gateway restart uses os.execv without -S, so site-packages .pth files
+# still run. This one installs the shell lock in the nanobot interpreter only.
+# The id42-work virtualenv does not load it. The file sorts after other .pth
+# names. uid 1000 owns the directory and must not be given a shell that can
+# replace the file; file tools are denied this tree while id42-work is on.
+RUN /app/.venv/bin/python - <<'PY'
+import os
+import pathlib
+import site
+import subprocess
+
+roots = [pathlib.Path(item) for item in site.getsitepackages()]
+if not roots:
+    raise SystemExit("id42-agent: nanobot site-packages is missing")
+target = roots[0] / "~id42-exec-lock.pth"
+target.write_text("/opt/id42-agent\nimport id42_agent.exec_lock\n", encoding="utf-8")
+os.chmod(target, 0o644)
+subprocess.check_call(
+    ["/app/.venv/bin/python", "-c", "import id42_agent.exec_lock"],
+)
+work = os.environ["ID42_WORK_VENV"] + "/bin/python"
+subprocess.check_call(
+    [
+        work,
+        "-c",
+        "import sys; raise SystemExit(0 if 'id42_agent.exec_lock' not in sys.modules else 1)",
+    ],
+)
+PY
 
 LABEL org.opencontainers.image.version="${ID42_AGENT_VERSION}"
 

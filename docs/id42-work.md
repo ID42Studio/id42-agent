@@ -37,6 +37,8 @@ The server still accepts the `initialize` handshake used by nanobot's MCP client
 
 `toolTimeout` is 120 seconds. A call returns when the runner returns, including when the status is `WAITING_APPROVAL`. A long executor needs a higher value. Edit `config.json` after init. Init will not overwrite that edit.
 
+The server runs as uid 1000, the same user as the gateway. While it is configured, `tools.exec.enable` and `tools.cliApps.enable` stay false. A WebUI save cannot turn them on. File tools cannot read the authority key or the files under `/var/lib/id42-work/secrets`. Doctor fails when those shell flags are on together with the server. See [security.md](security.md). A later change runs this server in its own container.
+
 `enabledTools` is omitted, so nanobot keeps the default `["*"]` and registers both tools and resources.
 
 A later change to `ID42_WORK_ENABLED` in `.env` does not rewrite an existing `config.json`. Edit the file in the volume, or delete it when you intend to render again.
