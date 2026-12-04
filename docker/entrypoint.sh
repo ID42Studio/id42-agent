@@ -33,4 +33,25 @@ if ! /app/.venv/bin/python -m id42_agent.materialize; then
     exit 1
 fi
 
+# The id42-work server shares uid 1000 with the gateway. Force the shell and
+# the CLI-apps runner off when that server is configured, then drop the
+# nanobot env vars that would turn them back on. A later os.execv restart
+# inherits the cleaned environment. The .pth hook enforces the same rule
+# when this script does not run again.
+lock_status=$(/app/.venv/bin/python /opt/id42-agent/id42_agent/exec_lock.py --apply) || exit 1
+case "$lock_status" in
+    active)
+        if [ -n "${NANOBOT_TOOLS__EXEC__ENABLE:-}${NANOBOT_TOOLS__CLI_APPS__ENABLE:-}" ]; then
+            echo "id42-agent: ignoring NANOBOT_TOOLS__EXEC__ENABLE and NANOBOT_TOOLS__CLI_APPS__ENABLE because id42-work is enabled." >&2
+        fi
+        unset NANOBOT_TOOLS__EXEC__ENABLE
+        unset NANOBOT_TOOLS__CLI_APPS__ENABLE
+        ;;
+    inactive) ;;
+    *)
+        echo "id42-agent: unexpected shell lock status." >&2
+        exit 1
+        ;;
+esac
+
 exec /usr/local/bin/entrypoint.sh "$@"

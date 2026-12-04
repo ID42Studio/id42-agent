@@ -772,6 +772,9 @@ def build_config(env: dict[str, str]) -> dict[str, object]:
     }
     work_server = _work_server(picked)
     if work_server is not None:
+        # cliApps runs a subprocess. Its upstream default is on when the key
+        # is omitted. Force it off with the shell while the server shares uid 1000.
+        tools["cliApps"] = {"enable": False}
         tools["mcpServers"] = {"id42-work": work_server}
 
     return {

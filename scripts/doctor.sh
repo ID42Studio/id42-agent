@@ -586,6 +586,26 @@ PY
       bad "id42-work config check failed"
     fi
   fi
+  lock_out=$(mktemp)
+  lock_err=$(mktemp)
+  if "${COMPOSE[@]}" exec -T -u 1000 nanobot-gateway \
+    /app/.venv/bin/python /opt/id42-agent/id42_agent/exec_lock.py --check \
+    >"$lock_out" 2>"$lock_err"
+  then
+    if grep -qx "id42-exec-lock=locked" "$lock_out"; then
+      good "shell tools are off while id42-work is enabled"
+    elif grep -qx "id42-exec-lock=idle" "$lock_out"; then
+      good "id42-work is off, so the shell-tool lock is idle"
+    else
+      bad "shell-tool lock check returned an unknown status"
+    fi
+  else
+    bad "shell tools are enabled while id42-work is enabled"
+    if [[ -s "$lock_err" ]]; then
+      cat "$lock_err" >&2
+    fi
+  fi
+  rm -f "$lock_out" "$lock_err"
 else
   bad "skipped the id42-work config check because the gateway is not running"
 fi

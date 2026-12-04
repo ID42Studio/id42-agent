@@ -34,6 +34,12 @@ trap cleanup EXIT
 id42_require_cmd python3 docker
 docker info >/dev/null 2>&1 || id42_die "docker daemon is not reachable"
 
+echo "== shell lock rules =="
+python3 "$ROOT/docker/id42_agent/exec_lock.py" --self-test \
+  >"$WORKDIR/exec-lock-self-test.out"
+grep -qx "exec-lock-self-test-ok" "$WORKDIR/exec-lock-self-test.out" \
+  || id42_die "shell lock self-test failed"
+
 echo "== security baseline rules =="
 python3 - "$ROOT/scripts/lib/baseline.py" <<'PY'
 import importlib.util
@@ -358,6 +364,7 @@ assert doc["tools"]["webuiAllowRemotePackageInstall"] is False
 assert "smoke-web-token-do-not-leak" not in json.dumps(doc)
 assert "telegram" not in doc["channels"]
 assert "mcpServers" not in doc["tools"]
+assert "cliApps" not in doc["tools"]
 print("rendered config matches the default contract")
 PY
 
@@ -391,6 +398,8 @@ assert "ID42_WORK_DATABASE_URL" not in server["env"]
 assert "url" not in server
 assert "--http" not in server["args"]
 assert "ssrfWhitelist" not in doc["tools"]
+assert doc["tools"]["exec"]["enable"] is False
+assert doc["tools"]["cliApps"]["enable"] is False
 print("rendered id42-work server is stdio only")
 PY
 
@@ -883,6 +892,48 @@ ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
 grep -q "config-valid" "$WORKDIR/mcp-valid"
 if grep -q "smoke-web-token-do-not-leak" "$WORKDIR/mcp-valid"; then
   id42_die "nanobot validation printed the web token"
+fi
+
+echo "== shell lock in the image =="
+python3 - "$WORKDIR/mcp.json" "$WORKDIR/exec-on.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+document = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+document["tools"]["exec"] = {"enable": True}
+document["tools"]["cliApps"] = {"enable": True}
+path = Path(sys.argv[2])
+path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+path.chmod(0o666)
+PY
+if ! ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
+  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" run --rm --no-deps -T --user 1000 \
+  --entrypoint /app/.venv/bin/python \
+  -e ID42_WORK_ENABLED=true \
+  -e NANOBOT_TOOLS__EXEC__ENABLE=true \
+  -e NANOBOT_TOOLS__CLI_APPS__ENABLE=true \
+  -v "$WORKDIR/exec-on.json:/tmp/exec-on.json" \
+  nanobot-gateway /opt/id42-agent/id42_agent/exec_lock.py --probe --config /tmp/exec-on.json \
+  >"$WORKDIR/exec-lock-probe.out" 2>"$WORKDIR/exec-lock-probe.err"
+then
+  sed -i 's/\r$//' "$WORKDIR/exec-lock-probe.out" "$WORKDIR/exec-lock-probe.err" || true
+  cat "$WORKDIR/exec-lock-probe.err" >&2 || true
+  id42_die "shell lock probe failed"
+fi
+sed -i 's/\r$//' "$WORKDIR/exec-lock-probe.out" "$WORKDIR/exec-lock-probe.err"
+if ! grep -qx "exec-lock-probe-ok" "$WORKDIR/exec-lock-probe.out"; then
+  cat "$WORKDIR/exec-lock-probe.err" >&2
+  id42_die "shell lock probe failed"
+fi
+if grep -q "probe-key-material" "$WORKDIR/exec-lock-probe.out" \
+  || grep -q "probe-key-material" "$WORKDIR/exec-lock-probe.err" \
+  || grep -q "probe-database-url" "$WORKDIR/exec-lock-probe.out" \
+  || grep -q "probe-database-url" "$WORKDIR/exec-lock-probe.err" \
+  || grep -q "probe-marker-do-not-leak" "$WORKDIR/exec-lock-probe.out" \
+  || grep -q "probe-marker-do-not-leak" "$WORKDIR/exec-lock-probe.err"
+then
+  id42_die "shell lock probe printed a secret"
 fi
 ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
   docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" run --rm --no-deps -T --user 1000 \
@@ -2065,6 +2116,10 @@ if ! grep -q "OK: id42-work config is stdio-only" "$WORKDIR/doctor.out"; then
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not confirm the id42-work config"
 fi
+if ! grep -q "OK: id42-work is off, so the shell-tool lock is idle" "$WORKDIR/doctor.out"; then
+  cat "$WORKDIR/doctor.err" >&2
+  id42_die "doctor did not report an idle shell lock"
+fi
 if ! grep -q "OK: id42-work storage backend is sqlite" "$WORKDIR/doctor.out"; then
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not report the sqlite backend"
@@ -2298,6 +2353,27 @@ pg_compose exec -T -u 1000 nanobot-gateway \
   cat /home/nanobot/.nanobot/config.json >"$WORKDIR/pg-config.json"
 scan_secrets "$WORKDIR/pg-config.json"
 echo "OK postgres config.json does not contain the database secret"
+python3 - "$WORKDIR/pg-config.json" <<'PY'
+import json
+import sys
+
+document = json.load(open(sys.argv[1]))
+exec_on = document["tools"]["exec"]["enable"] is not False
+cli_on = document["tools"]["cliApps"]["enable"] is not False
+if exec_on or cli_on:
+    raise SystemExit("shell tools were left on")
+print("postgres shell flags are off")
+PY
+pg_compose logs nanobot-gateway >"$WORKDIR/pg-gateway.log" 2>&1
+scan_secrets "$WORKDIR/pg-gateway.log"
+grep -q "tools.exec.enable and tools.cliApps.enable are forced off" "$WORKDIR/pg-gateway.log" \
+  || id42_die "postgres gateway did not explain the shell lock"
+pg_compose exec -T -u 1000 nanobot-gateway \
+  /app/.venv/bin/python /opt/id42-agent/id42_agent/exec_lock.py --check \
+  >"$WORKDIR/pg-lock.out" 2>"$WORKDIR/pg-lock.err"
+grep -qx "id42-exec-lock=locked" "$WORKDIR/pg-lock.out" \
+  || id42_die "postgres gateway shell lock is not locked"
+scan_secrets "$WORKDIR/pg-lock.out" "$WORKDIR/pg-lock.err"
 
 pg_run --entrypoint /app/.venv/bin/python nanobot-gateway - start-note "pg-approve-note" "pg-approve" \
   <"$ROOT/scripts/lib/mcp_probe.py" | tee "$WORKDIR/pg-approve-start.out"
@@ -2422,6 +2498,10 @@ refuse_buildkit_output "postgres doctor" "$WORKDIR/pg-doctor.out" "$WORKDIR/pg-d
 if ! grep -q "OK: id42-work storage backend is postgres" "$WORKDIR/pg-doctor.out"; then
   cat "$WORKDIR/pg-doctor.err" >&2
   id42_die "doctor did not report the postgres backend"
+fi
+if ! grep -q "OK: shell tools are off while id42-work is enabled" "$WORKDIR/pg-doctor.out"; then
+  cat "$WORKDIR/pg-doctor.err" >&2
+  id42_die "doctor did not report the shell lock while id42-work is enabled"
 fi
 if ! grep -q "OK: id42-work postgres storage is reachable" "$WORKDIR/pg-doctor.out"; then
   cat "$WORKDIR/pg-doctor.err" >&2
