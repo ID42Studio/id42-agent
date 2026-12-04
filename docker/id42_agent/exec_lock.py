@@ -398,18 +398,38 @@ def shell_violations(document: Mapping[str, Any] | None, env: Mapping[str, str])
     return problems
 
 
-def _write_bytes(path: Path, payload: bytes) -> None:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC
+def _open_write(path: Path) -> int:
+    """Open a regular file for replacement. Do not follow a symlink.
+
+    ``O_CREAT`` on a file we do not own, in a sticky directory such as
+    ``/tmp``, fails with ``EACCES`` when ``fs.protected_regular`` is set.
+    A bind-mounted config on a GitHub runner is that case. Retry without
+    ``O_CREAT`` so the existing inode can still be rewritten.
+    """
+    flags = os.O_WRONLY | os.O_TRUNC | os.O_CLOEXEC
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
+    try:
+        return os.open(path, flags | os.O_CREAT, 0o600)
+    except OSError as exc:
+        if exc.errno not in (errno.EACCES, errno.EPERM):
+            raise
+        return os.open(path, flags)
+
+
+def _write_bytes(path: Path, payload: bytes) -> None:
     previous = os.umask(0o077)
     try:
-        fd = os.open(path, flags, 0o600)
+        fd = _open_write(path)
     finally:
         os.umask(previous)
     try:
         os.write(fd, payload)
-        os.fchmod(fd, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            # The inode belongs to another user. The bytes are already in place.
+            pass
     finally:
         os.close(fd)
 

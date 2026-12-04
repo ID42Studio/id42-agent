@@ -907,7 +907,7 @@ path = Path(sys.argv[2])
 path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 path.chmod(0o666)
 PY
-ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
+if ! ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
   docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" run --rm --no-deps -T --user 1000 \
   --entrypoint /app/.venv/bin/python \
   -e ID42_WORK_ENABLED=true \
@@ -916,6 +916,11 @@ ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
   -v "$WORKDIR/exec-on.json:/tmp/exec-on.json" \
   nanobot-gateway /opt/id42-agent/id42_agent/exec_lock.py --probe --config /tmp/exec-on.json \
   >"$WORKDIR/exec-lock-probe.out" 2>"$WORKDIR/exec-lock-probe.err"
+then
+  sed -i 's/\r$//' "$WORKDIR/exec-lock-probe.out" "$WORKDIR/exec-lock-probe.err" || true
+  cat "$WORKDIR/exec-lock-probe.err" >&2 || true
+  id42_die "shell lock probe failed"
+fi
 sed -i 's/\r$//' "$WORKDIR/exec-lock-probe.out" "$WORKDIR/exec-lock-probe.err"
 if ! grep -qx "exec-lock-probe-ok" "$WORKDIR/exec-lock-probe.out"; then
   cat "$WORKDIR/exec-lock-probe.err" >&2
