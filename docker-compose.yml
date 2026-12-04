@@ -71,8 +71,8 @@ x-work: &work
     args:
       # Full commit. A branch name is not a pin. Keep in sync with Dockerfile.work.
       ID42_WORK_REF: ${ID42_WORK_REF:-2db8eaf27c896b5fa9c48e90a511b82171c0cfca}
-      ID42_WORK_ODOO_REF: ${ID42_WORK_ODOO_REF:-3797544d8a3580657548d000110915578efe87c3}
-      ID42_WORK_GITHUB_REF: ${ID42_WORK_GITHUB_REF:-2e2a23d8f64d6c2313523bbf7ee24554fb3a4cb3}
+      ID42_WORK_ODOO_REF: ${ID42_WORK_ODOO_REF:-189d96339d6d507def6c97faa6aefeb275e5f722}
+      ID42_WORK_GITHUB_REF: ${ID42_WORK_GITHUB_REF:-5f169ae117b59e433c2f8928405f8e3c3136ca19}
   environment:
     ID42_WORK_FACTORY: ${ID42_WORK_FACTORY:-id42_agent.mcp_host:server}
     ID42_WORK_PYTHONPATH: ${ID42_WORK_PYTHONPATH:-}

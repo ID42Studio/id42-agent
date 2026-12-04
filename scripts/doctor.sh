@@ -502,8 +502,8 @@ if [[ -n "$container_id" ]]; then
     good "id42-work pin is $pin"
   fi
   # Keep in sync with the Dockerfile defaults.
-  expected_odoo_pin=3797544d8a3580657548d000110915578efe87c3
-  expected_github_pin=2e2a23d8f64d6c2313523bbf7ee24554fb3a4cb3
+  expected_odoo_pin=189d96339d6d507def6c97faa6aefeb275e5f722
+  expected_github_pin=5f169ae117b59e433c2f8928405f8e3c3136ca19
   odoo_pin=$("${COMPOSE[@]}" exec -T -u id42work id42-work /bin/sh -c 'cat /opt/id42-agent/ID42_WORK_ODOO_REF' 2>/dev/null || true)
   github_pin=$("${COMPOSE[@]}" exec -T -u id42work id42-work /bin/sh -c 'cat /opt/id42-agent/ID42_WORK_GITHUB_REF' 2>/dev/null || true)
   odoo_pin=${odoo_pin//$'\r'/}

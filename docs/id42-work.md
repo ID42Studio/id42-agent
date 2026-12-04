@@ -258,7 +258,7 @@ ssh -L 8767:127.0.0.1:8767 user@host
 
 ## Connectors
 
-`id42-work-odoo` at `3797544d8a3580657548d000110915578efe87c3` and `id42-work-github` at `2e2a23d8f64d6c2313523bbf7ee24554fb3a4cb3` are installed in `/opt/id42-work/venv`. Build args `ID42_WORK_ODOO_REF` and `ID42_WORK_GITHUB_REF` pin them. They are not imported, and no extra work is registered, until the matching flag is true.
+`id42-work-odoo` 0.1.0 at `189d96339d6d507def6c97faa6aefeb275e5f722` and `id42-work-github` 0.1.0 at `5f169ae117b59e433c2f8928405f8e3c3136ca19` are installed in `/opt/id42-work/venv`. Build args `ID42_WORK_ODOO_REF` and `ID42_WORK_GITHUB_REF` pin them. They are not imported, and no extra work is registered, until the matching flag is true.
 
 | Flag | Works |
 |---|---|
