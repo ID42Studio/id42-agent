@@ -19,12 +19,14 @@ Build arg: ID42_WORK_REF
 
 id42-work-odoo is Apache-2.0.
 Upstream: https://github.com/ID42Studio/id42-work-odoo
-Pinned commit: 3797544d8a3580657548d000110915578efe87c3
+Pinned release: id42-work-odoo v0.1.0
+Pinned commit: 189d96339d6d507def6c97faa6aefeb275e5f722
 Build arg: ID42_WORK_ODOO_REF
 
 id42-work-github is Apache-2.0.
 Upstream: https://github.com/ID42Studio/id42-work-github
-Pinned commit: 2e2a23d8f64d6c2313523bbf7ee24554fb3a4cb3
+Pinned release: id42-work-github v0.1.0
+Pinned commit: 5f169ae117b59e433c2f8928405f8e3c3136ca19
 Build arg: ID42_WORK_GITHUB_REF
 
 nanobot license text, from LICENSE at the pinned commit:

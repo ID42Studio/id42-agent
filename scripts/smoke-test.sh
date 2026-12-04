@@ -2248,11 +2248,11 @@ if ! grep -q "OK: id42-work pin is 2db8eaf27c896b5fa9c48e90a511b82171c0cfca" "$W
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not confirm the id42-work pin"
 fi
-if ! grep -q "OK: id42-work-odoo pin is 3797544d8a3580657548d000110915578efe87c3" "$WORKDIR/doctor.out"; then
+if ! grep -q "OK: id42-work-odoo pin is 189d96339d6d507def6c97faa6aefeb275e5f722" "$WORKDIR/doctor.out"; then
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not confirm the id42-work-odoo pin"
 fi
-if ! grep -q "OK: id42-work-github pin is 2e2a23d8f64d6c2313523bbf7ee24554fb3a4cb3" "$WORKDIR/doctor.out"; then
+if ! grep -q "OK: id42-work-github pin is 5f169ae117b59e433c2f8928405f8e3c3136ca19" "$WORKDIR/doctor.out"; then
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not confirm the id42-work-github pin"
 fi

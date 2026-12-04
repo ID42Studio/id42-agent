@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Existing installs need a rebuild of both images and one start of `id42-work` so the data volume is chowned from uid 1000 to uid 1001. Do not use `docker compose down -v`. See [installation.md](docs/installation.md#upgrade-an-existing-volume).
+- Pin `id42-work-odoo` and `id42-work-github` to their 0.1.0 releases
+  (`189d96339d6d507def6c97faa6aefeb275e5f722` and `5f169ae117b59e433c2f8928405f8e3c3136ca19`). Both now depend on id42-work `v0.1.0`, the same
+  commit this image installs, instead of an untagged pre-release commit.
 
 ## [0.1.0] - 2026-11-28
 
