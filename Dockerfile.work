@@ -72,6 +72,6 @@ COPY docker/id42_agent/mcp_listen.py /opt/id42-agent/id42_agent/mcp_listen.py
 RUN rm -f /opt/id42-agent/id42_agent/__pycache__/mcp_listen*.pyc \
     && chmod 644 /opt/id42-agent/id42_agent/mcp_listen.py
 
-LABEL org.opencontainers.image.version="0.1.0"
+LABEL org.opencontainers.image.version="0.2.0"
 
 USER root

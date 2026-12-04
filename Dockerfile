@@ -13,7 +13,7 @@ ENV PYTHONPATH=/opt/id42-agent
 
 # id42-agent release. Keep this, the VERSION file, and the Compose label
 # org.opencontainers.image.version on the same string.
-ARG ID42_AGENT_VERSION=0.1.0
+ARG ID42_AGENT_VERSION=0.2.0
 COPY VERSION /opt/id42-agent/VERSION
 
 # uid 1000 is nanobot, from the upstream image. uid 1001 is the id42-work

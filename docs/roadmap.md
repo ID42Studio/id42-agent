@@ -20,12 +20,14 @@ Out of this version: backup and restore, and a standalone API.
 
 ## v0.2 — governed agent
 
-The agent still decides what it wants to do. ID42 Work governs what is allowed to run. The server is its own container, reached over a Unix socket. The default factory registers `echo`, `note.list`, and `note`. Executions are stored in SQLite on `id42-work-data`, or in Postgres when that profile is selected. What is still open:
+Released as id42-agent 0.2.0. The agent still decides what it wants to do. ID42 Work governs what is allowed to run.
 
-- Works and policies supplied by the operator, beyond those three. Set `ID42_WORK_FACTORY` to replace the default. `id42_agent.mcp_stub:server` keeps the empty in-memory server
-- Approvals and reconciliation in the optional `id42-work-web` profile, against the same store and authority key. The nanobot WebUI still has no approval controls. Decisions stay outside the MCP server. `scripts/work-approve.sh` runs `id42-work approvals` for the default factory. `scripts/work-reconcile.sh` runs `id42-work reconcile`. The note provider probes an uncertain append on resume. The server still has no approve, reject, or reconcile tool
-- The MCP server remains the policy point for tools that have side effects: what may run, against which records, and with which audit trail
-- Keep the loopback deployment working with `ID42_WORK_ENABLED=false`
+- id42-work in its own image (`id42-agent-work:0.2.0`) as uid 1001, reached over a Unix socket on `id42-mcp`
+- Shell and CLI-apps tools forced off while id42-work is enabled (`exec_lock`)
+- Connector pins `id42-work-odoo` and `id42-work-github` at their 0.1.0 releases
+- Approvals and reconciliation stay outside the MCP server (`scripts/work-*.sh`, optional `id42-work-web`)
+- `ID42_WORK_FACTORY` can still replace the default; `id42_agent.mcp_stub:server` keeps the empty in-memory server
+- Loopback deployment still works with `ID42_WORK_ENABLED=false`
 
 ## v0.3 — business connectors
 

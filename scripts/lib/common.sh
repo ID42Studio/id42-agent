@@ -32,7 +32,7 @@ id42_compose() {
 
 # Keep in sync with the images in docker-compose.yml.
 ID42_GATEWAY_IMAGE=id42-agent-nanobot:0.4.2
-ID42_WORK_IMAGE=id42-agent-work:0.1.0
+ID42_WORK_IMAGE=id42-agent-work:0.2.0
 
 # Refuse to continue when the gateway image has not been built.
 # `docker compose run` would otherwise build it, including the
