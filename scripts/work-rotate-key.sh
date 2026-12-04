@@ -19,9 +19,9 @@ fi
 
 id42_require_cmd docker
 
-# exec cannot run a shell function. id42_gateway_exec execs docker compose.
+# exec cannot run a shell function. id42_work_exec execs docker compose.
 # The heredoc is this process's stdin and becomes the container's python stdin.
-id42_gateway_exec "$ENV_FILE" "$ROOT" /opt/id42-work/venv/bin/python - <<'PY'
+id42_work_exec "$ENV_FILE" "$ROOT" /opt/id42-work/venv/bin/python - <<'PY'
 import sys
 
 from id42_agent.mcp_host import rotate_authority_key

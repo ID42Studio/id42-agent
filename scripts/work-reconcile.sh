@@ -63,5 +63,5 @@ case "$command" in
     ;;
 esac
 
-# exec cannot run a shell function. id42_gateway_exec execs docker compose.
-id42_gateway_exec "$ENV_FILE" "$ROOT" /usr/local/bin/id42-work "$@"
+# exec cannot run a shell function. id42_work_exec execs docker compose.
+id42_work_exec "$ENV_FILE" "$ROOT" /usr/local/bin/id42-work "$@"

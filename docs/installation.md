@@ -85,7 +85,7 @@ make doctor
 make status
 ```
 
-`make doctor` checks Docker, `.env`, loopback port bindings, `/health`, that the ID42 Work store is writable and mounted, which storage backend is active, and that backend's connectivity. SQLite opens the file on the volume. Postgres must answer, and its container must not publish a host port. It never prints the database URL. It checks that `id42-work mcp serve` answers on stdio and lists `echo`, `note`, and `note.list`, that doctor reports id42-agent 0.1.0 and that `/opt/id42-agent/VERSION` and the label `org.opencontainers.image.version` match the host `VERSION` file, that the image pin matches id42-work v0.1.0 (`2db8eaf27c896b5fa9c48e90a511b82171c0cfca`), that the authority key file is absent or mode `0600`, that `id42-work approvals` and `id42-work reconcile` are on `PATH`, Ollama from inside the gateway container, and (only when Telegram is enabled) `getMe` plus the allowlist. It never prints the bot token, the WebUI token, the operator UI token, or the authority key. It warns when `.env` still has an inline secret and names the variable. It warns if `config.json` contains one of those values. The warning does not print the value.
+`make doctor` checks Docker, `.env`, loopback port bindings, `/health`, that the ID42 Work store is writable and mounted in the id42-work container, which storage backend is active, and that backend's connectivity. SQLite opens the file on the volume. Postgres must answer, and its container must not publish a host port. It never prints the database URL. It checks that the socket bridge reaches id42-work and lists `echo`, `note`, and `note.list`, that the gateway cannot see the store, that doctor reports id42-agent 0.1.0 and that `/opt/id42-agent/VERSION` and the label `org.opencontainers.image.version` match the host `VERSION` file, that the image pin matches id42-work v0.1.0 (`2db8eaf27c896b5fa9c48e90a511b82171c0cfca`), that the authority key file is absent or mode `0600` owned by the work user, that `id42-work approvals` and `id42-work reconcile` run in the id42-work container, Ollama from inside the gateway container, and (only when Telegram is enabled) `getMe` plus the allowlist. It never prints the bot token, the WebUI token, the operator UI token, or the authority key. It warns when `.env` still has an inline secret and names the variable. It warns if `config.json` contains one of those values. The warning does not print the value.
 
 ## Stop
 
@@ -119,6 +119,18 @@ docker compose --profile ollama exec ollama ollama pull "$OLLAMA_MODEL"
 ```
 
 The Ollama port is published on `127.0.0.1:11434` only. Pull models through `docker compose exec` or through that loopback port. Do not change the mapping to `0.0.0.0`.
+
+## Upgrade an existing volume
+
+An install from before the id42-work container split keeps `id42-work-data` owned by uid 1000, and `config.json` may still name `id42-work mcp serve` with an `env` map. Rebuild and start. Do not delete the volumes.
+
+```bash
+docker compose build nanobot-upstream nanobot-gateway id42-work
+docker compose down
+docker compose up -d
+```
+
+`down` without `-v` keeps `nanobot-data`, `id42-work-data`, and `id42-postgres-data`. The id42-work entrypoint chowns that store to uid 1001 (`id42work`) and leaves file modes alone. The gateway entrypoint rewrites `tools.mcpServers.id42-work` to `/app/.venv/bin/python -m id42_agent.mcp_bridge` and drops the `env` map. Factory, storage, and secret paths that lived only in that map must be in `.env` (`ID42_WORK_FACTORY`, `ID42_WORK_PYTHONPATH`, `ID42_WORK_STORAGE`, `ID42_WORK_DATABASE_URL` or `ID42_WORK_DATABASE_URL_FILE`, `ID42_WORK_AUTHORITY_KEY_PATH`). The Postgres hostname stays `postgres`. A custom key path has to be a mount on the id42-work service, not on the gateway. `scripts/work-approve.sh`, `scripts/work-reconcile.sh`, and `scripts/work-rotate-key.sh` run in the id42-work container. After the first start, restart the gateway if you restarted only id42-work, so nanobot opens the socket again.
 
 ## Where the keys come from
 

@@ -1,6 +1,6 @@
 # ID42 Work
 
-The gateway can start [id42-work](https://github.com/ID42Studio/id42-work) as an MCP server. The server is a child process of the gateway. It speaks stdio. It does not open a port.
+The gateway reaches [id42-work](https://github.com/ID42Studio/id42-work) over a Unix socket. The server is its own container, uid 1001. It does not open a TCP port. The gateway command copies stdio onto that socket.
 
 The package is id42-work v0.1.0 (`id42-work[mcp,postgres,web]`) at commit `2db8eaf27c896b5fa9c48e90a511b82171c0cfca`. PyPI publishing is not used. The image installs it from git:
 
@@ -37,7 +37,7 @@ The server still accepts the `initialize` handshake used by nanobot's MCP client
 
 `toolTimeout` is 120 seconds. A call returns when the runner returns, including when the status is `WAITING_APPROVAL`. A long executor needs a higher value. Edit `config.json` after init. Init will not overwrite that edit.
 
-The server runs as uid 1000, the same user as the gateway. While it is configured, `tools.exec.enable` and `tools.cliApps.enable` stay false. A WebUI save cannot turn them on. File tools cannot read the authority key or the files under `/var/lib/id42-work/secrets`. Doctor fails when those shell flags are on together with the server. See [security.md](security.md). A later change runs this server in its own container.
+The server runs as uid 1001. The gateway is uid 1000 and does not mount the store. While the server is configured, `tools.exec.enable` and `tools.cliApps.enable` stay false. A WebUI save cannot turn them on. File tools cannot read the authority key or the files under `/var/lib/id42-work/secrets`. Doctor fails when those shell flags are on together with the server, and it fails when the gateway can see the store. See [security.md](security.md). The shell lock stays: a gateway shell can still read the session and speak MCP.
 
 `enabledTools` is omitted, so nanobot keeps the default `["*"]` and registers both tools and resources.
 
@@ -65,11 +65,11 @@ Notes are one JSON object per line in `/var/lib/id42-work/notes.jsonl`, next to 
 
 ## Store
 
-Compose mounts the named volume `id42-work-data` at `/var/lib/id42-work`. The path is outside `/home/nanobot/.nanobot/workspace` and outside any home directory. The image creates the directory mode `0700`, owned by uid 1000. The entrypoint chowns it again on start, because a new named volume can be root-owned until then. Root has `CAP_CHOWN` and no `CAP_DAC_OVERRIDE`, so it changes the owner and does not recurse.
+Compose mounts the named volume `id42-work-data` at `/var/lib/id42-work` in the id42-work container only. The path is outside `/home/nanobot/.nanobot/workspace` and outside any home directory. The entrypoint chowns the tree to uid 1001 on start, because a new named volume is root-owned and an older one may still be uid 1000 and mode `0700`. That entrypoint has `CAP_DAC_OVERRIDE` and `CAP_DAC_READ_SEARCH` until it drops privileges. It does not follow a symlink. The gateway does not mount the volume.
 
 `ID42_WORK_STORAGE` selects the backend. Empty or `sqlite` uses id42-work's `SqliteStorage`. The schema is created on open. The journal mode is WAL, so `work.sqlite-wal` and `work.sqlite-shm` sit in the same directory and have to stay on the volume.
 
-`ID42_WORK_STORE` overrides the SQLite path inside the server process. It has to be absolute and must not resolve under `/home` or `/root`. It is not used when the backend is Postgres. nanobot does not pass the gateway environment through to the stdio child, apart from `PATH`, `HOME`, and the `env` map in config. Leave the variable unset so the child uses the volume path. Putting the file in the workspace would let file tools read execution inputs.
+`ID42_WORK_STORE` overrides the SQLite path inside the id42-work container. It has to be absolute and must not resolve under `/home` or `/root`. It is not used when the backend is Postgres. Leave the variable unset so the server uses the volume path. The gateway does not receive this variable. Putting the file in the workspace would let file tools read execution inputs.
 
 ## Postgres
 
@@ -91,13 +91,13 @@ docker compose --profile postgres up -d
 
 The URL's user, password, and database have to match `ID42_POSTGRES_USER`, `ID42_POSTGRES_PASSWORD`, and `ID42_POSTGRES_DB`. Compose reads those three for the database container. The service publishes no host port. The gateway reaches it as `postgres` on the Compose network. A `$` in a password is written as `$$` because Compose expands `$`.
 
-When `ID42_WORK_ENABLED=true`, the first init copies `ID42_WORK_STORAGE` and `ID42_WORK_DATABASE_URL_FILE` into `tools.mcpServers.id42-work.env`. The URL itself is not copied. The stdio child does not inherit the gateway environment. It reads the file. The operator scripts do inherit the service environment, which still carries `ID42_WORK_DATABASE_URL` when that is set, and the factory uses the URL when it is set. An existing `config.json` is not rewritten. A file rendered earlier may still contain the URL. If you change the backend later, put the same storage name and a file path in that `env` map or the MCP child stays on the old backend while the scripts follow `.env`.
+`config.json` does not carry `ID42_WORK_STORAGE` or the database file path. The id42-work container reads `.env`. When the URL is inline and no file is set, the entrypoint writes the file and unsets the inline value before the server runs. A one-off operator command still receives the service environment. An existing `config.json` from before the container split may still contain the URL. The gateway entrypoint removes that `env` map when it rewrites the block to the socket bridge. Change the backend in `.env`. The running id42-work process follows that, not the gateway file.
 
 The database password is a secret. Doctor reports `postgres` and whether the connection works. It does not print the URL. `docker compose down -v` deletes `id42-postgres-data` as well as `id42-work-data`.
 
 ## Authority key
 
-The same volume holds the HMAC key at `/var/lib/id42-work/authority.key`. The default factory creates that file the first time it opens, mode `0600`, owned by uid 1000. The directory is mode `0700`. id42-work refuses a symlink, a file that is readable by group or other, and a directory that is writable by others. The key is not stored in SQLite or in Postgres. Nothing in the factory, the operator scripts, or doctor prints the key bytes, an actor credential, or the database URL.
+The same volume holds the HMAC key at `/var/lib/id42-work/authority.key`. The default factory creates that file the first time it opens, mode `0600`, owned by uid 1001. The directory is mode `0700`. id42-work refuses a symlink, a file that is readable by group or other, and a directory that is writable by others. The key is not stored in SQLite or in Postgres. Nothing in the factory, the operator scripts, or doctor prints the key bytes, an actor credential, or the database URL.
 
 `ID42_WORK_AUTHORITY_KEY_PATH` selects another absolute path. The constructor of `ActorAuthority` does not read that variable. The factory reads it with `authority_key_path_from_env` and passes `key_path` with `create_key_file=True`. An unset or blank value keeps the default file. A relative path is an error.
 
@@ -126,7 +126,7 @@ id42-work approvals reject APPROVAL_ID \
 
 The command seals `--actor` in the execution's tenant with only that approval's reviewer grant. For `note` the default grant is `approve:note`. The operator id is `id42-operator`. The execution actor is `id42-agent`. `--resume` continues as the factory's host actor, which performs `notes.append`, and the execution reaches `COMPLETED` when that call succeeds. `reject` ends the execution as `REJECTED`. A second decision on the same approval is refused. `WAITING_REVIEW`, the state for an OUTCOME gate, is accepted. This factory does not request an OUTCOME gate.
 
-`scripts/work-approve.sh` runs that command inside the gateway as uid 1000, with `PYTHONPATH=/opt/id42-agent` and the authority key path from [Authority key](#authority-key). `approve` adds `--resume`, matching the previous helper: a grant is followed by the host actor's resume.
+`scripts/work-approve.sh` runs that command inside the id42-work container as uid 1001, with `PYTHONPATH=/opt/id42-agent` and the authority key path from [Authority key](#authority-key). `approve` adds `--resume`, matching the previous helper: a grant is followed by the host actor's resume.
 
 ```bash
 ./scripts/work-approve.sh list
@@ -214,7 +214,7 @@ id42-work reconcile abandon EXECUTION_ID ACTION_ID \
 
 `list` prints calls that are still `UNCERTAIN`. `show` prints one JSON object. The result is only a `result_digest`.
 
-`scripts/work-reconcile.sh` runs that command inside the gateway as uid 1000, with `PYTHONPATH=/opt/id42-agent` and the same authority key path as approvals. It always passes `--factory id42_agent.mcp_host:server`. A decision also passes `--actor id42-operator`. `--resume` is passed through only when the caller sets it. `abandon` has no resume.
+`scripts/work-reconcile.sh` runs that command inside the id42-work container as uid 1001, with `PYTHONPATH=/opt/id42-agent` and the same authority key path as approvals. It always passes `--factory id42_agent.mcp_host:server`. A decision also passes `--actor id42-operator`. `--resume` is passed through only when the caller sets it. `abandon` has no resume.
 
 ```bash
 ./scripts/work-reconcile.sh list
@@ -298,22 +298,7 @@ Left as they are in id42-work v0.1.0 (commit `2db8eaf27c896b5fa9c48e90a511b82171
 
 ## Your factory
 
-The host factory is `module:callable` and returns a `WorkMcpServer`. id42-work's `examples/mcp_greeting.py` is a complete example. The shape nanobot needs is the one in id42-work's `docs/mcp.md`:
-
-```json
-{
-  "tools": {
-    "mcpServers": {
-      "id42-work": {
-        "command": "id42-work",
-        "args": ["mcp", "serve", "--factory", "myapp.governed:server"],
-        "env": {"PYTHONPATH": "/opt/id42-agent:/opt/id42-work-host"},
-        "toolTimeout": 120
-      }
-    }
-  }
-}
-```
+The host factory is `module:callable` and returns a `WorkMcpServer`. id42-work's `examples/mcp_greeting.py` is a complete example. The gateway block stays the socket bridge. The factory is an environment variable of the id42-work container, not a field of `config.json`.
 
 Set that factory before the first init:
 
@@ -323,13 +308,13 @@ ID42_WORK_FACTORY=myapp.governed:server
 ID42_WORK_PYTHONPATH=/opt/id42-work-host
 ```
 
-`ID42_WORK_PYTHONPATH` is a colon-separated list of absolute paths inside the container. The rendered `PYTHONPATH` always starts with `/opt/id42-agent`, so the default module still imports. nanobot's MCP client does not pass the gateway's `PYTHONPATH` through. It keeps `PATH` and `HOME`, and it adds the `env` map from config. That is why the path is written into `config.json` instead of relying on the image `ENV`.
+`ID42_WORK_PYTHONPATH` is a colon-separated list of absolute paths inside the id42-work container. The server prepends `/opt/id42-agent`, so the default module still imports. The gateway does not receive this variable and does not write it into `config.json`.
 
-Mount the package read-only, from a path that is not a home directory. Doctor rejects a bind of `/home` or `/root` other than the entrypoint script. Add the mount in your own Compose override. This repository does not add one.
+Mount the package read-only on the id42-work service, from a path that is not a home directory. Add the mount in your own Compose override. This repository does not add one.
 
 ```yaml
 services:
-  nanobot-gateway:
+  id42-work:
     volumes:
       - /srv/id42-work-host:/opt/id42-work-host:ro
 ```
@@ -340,6 +325,6 @@ Rebuild the image instead of mounting when the factory should travel with the im
 
 ## Checks
 
-`make doctor` prepares `/var/lib/id42-work` for uid 1000, checks that the directory is writable and a separate mount, reports the storage backend, and opens it. SQLite is the usual line. Postgres must accept a connection, and a running Postgres container must not publish a host port. The URL is not printed. It refuses Docker Compose older than 2.33.0 and Docker Buildx older than 0.17.0. Compose itself rejects an older Buildx with `compose build requires buildx 0.17.0 or later`. Doctor does not build the image. A missing image is an error telling you to run bootstrap or `make build`. It reads `NANOBOT_WEB_PORT` and `NANOBOT_GATEWAY_PORT` (8765 and 18790 when unset) and checks those host ports, still mapped to container ports 8765 and 18790 on loopback. Health is `GET` on the gateway host port. It then runs `id42-work mcp serve` against `id42_agent.mcp_host:server`. The probe sends `initialize` and `tools/list`, calls `list_works` with `limit` 1, follows `next_cursor`, and requires the ids from `configured_work_ids` for the current `.env`. With both connectors off that list is `echo`, `note`, and `note.list`. It reads `/opt/id42-agent/VERSION` and the container label `org.opencontainers.image.version` and requires both to match the host `VERSION` file (id42-agent 0.1.0). It reads `/opt/id42-agent/ID42_WORK_REF` and requires id42-work v0.1.0 (commit `2db8eaf27c896b5fa9c48e90a511b82171c0cfca`). It checks the authority key file: absent is accepted, because the factory creates it mode `0600` on first use; a file that exists must be a regular file, mode `0600`, owned by the gateway user, and not a symlink. The directory must not be writable by others. When `config.json` names `id42-work`, its `ID42_WORK_AUTHORITY_KEY_PATH` must match the path the operator scripts use. It also requires `id42-work approvals approve --help` to offer `--factory`, `--actor`, `--reason`, and `--resume`, `id42-work reconcile abandon --help` to offer `--factory`, `--actor`, and `--reason`, and `id42-work web serve --help` to offer `--factory`, `--token-file`, and `--host`. A running operator UI must be published on `127.0.0.1`. When the gateway is up, it checks that `config.json` either omits `id42-work` or describes the stdio command above. A `url`, a non-stdio `type`, or `--http` fails the check.
+`make doctor` prepares `/var/lib/id42-work` for uid 1001 inside the id42-work container, checks that the directory is writable and a separate mount, reports the storage backend, and opens it. SQLite is the usual line. Postgres must accept a connection, and a running Postgres container must not publish a host port. The URL is not printed. It refuses Docker Compose older than 2.33.0 and Docker Buildx older than 0.17.0. Compose itself rejects an older Buildx with `compose build requires buildx 0.17.0 or later`. Doctor does not build the image. A missing image is an error telling you to run bootstrap or `make build`. It reads `NANOBOT_WEB_PORT` and `NANOBOT_GATEWAY_PORT` (8765 and 18790 when unset) and checks those host ports, still mapped to container ports 8765 and 18790 on loopback. Health is `GET` on the gateway host port. It then runs `id42-work mcp serve` against `id42_agent.mcp_host:server` inside the id42-work container, and asks the gateway, as uid 1000, to open the same factory through the socket bridge. The probe sends `initialize` and `tools/list`, calls `list_works` with `limit` 1, follows `next_cursor`, and requires the ids from `configured_work_ids` for the current `.env`. With both connectors off that list is `echo`, `note`, and `note.list`. It reads `/opt/id42-agent/VERSION` and the gateway label `org.opencontainers.image.version` and requires both to match the host `VERSION` file (id42-agent 0.1.0). It reads `/opt/id42-agent/ID42_WORK_REF` in the id42-work container and requires id42-work v0.1.0 (commit `2db8eaf27c896b5fa9c48e90a511b82171c0cfca`). It checks the authority key file: absent is accepted, because the factory creates it mode `0600` on first use; a file that exists must be a regular file, mode `0600`, owned by the work user, and not a symlink. The directory must not be writable by others. It also checks that the gateway has no `/var/lib/id42-work`, no `/opt/id42-work`, and no `/usr/local/bin/id42-work`. It requires `id42-work approvals approve --help` to offer `--factory`, `--actor`, `--reason`, and `--resume`, `id42-work reconcile abandon --help` to offer `--factory`, `--actor`, and `--reason`, and `id42-work web serve --help` to offer `--factory`, `--token-file`, and `--host`. A running operator UI must be published on `127.0.0.1`. When the gateway is up, it checks that `config.json` either omits `id42-work` or names the socket bridge. A `url`, a non-stdio `type`, an `env` map, or `--http` fails the check.
 
-The smoke test renders an enabled config, asks nanobot in the image to load it, runs the same stdio probe, and probes the stub factory. It then starts an `echo` execution and a `note` execution, restarts the gateway, and requires both ids to still be listed. `echo` is `COMPLETED`. `note` is still `WAITING_APPROVAL`. It starts further `note` executions, lists them with `id42-work approvals list`, starts the `id42-work-web` profile on a loopback port, signs in, and requires that pending note on the approvals page. It then stops that container. It also runs the connector probe against in-process fakes, with sockets blocked, reads one stored connector execution back from a second process, and requires the three default works when the flags are off. A second stdio probe with the connectors enabled requires the same ids `configured_work_ids` reports. It approves one note with `--resume` and requires `COMPLETED`, and rejects another and requires `REJECTED`. A second decision on the approved id is refused. `scripts/work-approve.sh approve` is checked the same way, because that script adds `--resume` itself. It starts one more note in an MCP process, stops that process, and has a second process approve it and keep the operator credential without printing it. A new MCP process then reads the completed execution. A third process verifies the credential and the stored grant. `scripts/work-rotate-key.sh` changes the signing key id, and the earlier credential still verifies. A key file changed to mode `0644` is refused by `ActorAuthority` and by a new MCP process. Restoring mode `0600` lets the server start again. It then leaves three `note` calls `UNCERTAIN`: one after the line was stored, one before any line was stored, and one to abandon. A corrupt note file stays `UNCERTAIN`. After the file is repaired, resume completes the stored note once. Resume of the missing note waits for approval again, and one approval writes one line. `scripts/work-reconcile.sh abandon` leaves the third call `FAILED`. The execution actor is refused. `resume` does not open that execution again. It then starts the `postgres` profile in a second Compose project, approves one note from another process, abandons one uncertain note with `scripts/work-reconcile.sh`, rotates the authority key, and requires doctor to report postgres without printing the database URL. The SQLite file is not created for that run. On each backend it also SIGKILLs `notes.append` after the line is stored and before it is stored, and SIGKILLs once the execution is `VALIDATING`. Resume of a readable file probes `APPLIED` or `NOT_APPLIED`. An unreadable file becomes `UNCERTAIN` and `scripts/work-reconcile.sh applied` or `not-applied` resolves it. Validation recovery does not append again.
+The smoke test renders an enabled config, asks nanobot in the image to load it, runs the socket probe, and probes the stub factory. It then starts an `echo` execution and a `note` execution, restarts the gateway, and requires both ids to still be listed. `echo` is `COMPLETED`. `note` is still `WAITING_APPROVAL`. It starts further `note` executions, lists them with `id42-work approvals list`, starts the `id42-work-web` profile on a loopback port, signs in, and requires that pending note on the approvals page. It then stops that container. It also runs the connector probe against in-process fakes, with sockets blocked, reads one stored connector execution back from a second process, and requires the three default works when the flags are off. A second socket probe with the connectors enabled requires the same ids `configured_work_ids` reports. It approves one note with `--resume` and requires `COMPLETED`, and rejects another and requires `REJECTED`. A second decision on the approved id is refused. `scripts/work-approve.sh approve` is checked the same way, because that script adds `--resume` itself. It starts one more note in an MCP process, stops that process, and has a second process approve it and keep the operator credential without printing it. A new MCP process then reads the completed execution. A third process verifies the credential and the stored grant. `scripts/work-rotate-key.sh` changes the signing key id, and the earlier credential still verifies. A key file changed to mode `0644` is refused by `ActorAuthority` and by a new MCP process. Restoring mode `0600` lets the server start again. It then leaves three `note` calls `UNCERTAIN`: one after the line was stored, one before any line was stored, and one to abandon. A corrupt note file stays `UNCERTAIN`. After the file is repaired, resume completes the stored note once. Resume of the missing note waits for approval again, and one approval writes one line. `scripts/work-reconcile.sh abandon` leaves the third call `FAILED`. The execution actor is refused. `resume` does not open that execution again. It then starts the `postgres` profile in a second Compose project, approves one note from another process, abandons one uncertain note with `scripts/work-reconcile.sh`, rotates the authority key, and requires doctor to report postgres without printing the database URL. The SQLite file is not created for that run. On each backend it also SIGKILLs `notes.append` after the line is stored and before it is stored, and SIGKILLs once the execution is `VALIDATING`. Resume of a readable file probes `APPLIED` or `NOT_APPLIED`. An unreadable file becomes `UNCERTAIN` and `scripts/work-reconcile.sh applied` or `not-applied` resolves it. Validation recovery does not append again.

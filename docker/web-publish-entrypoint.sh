@@ -5,5 +5,6 @@
 set -eu
 
 export PYTHONPATH="/opt/id42-agent${PYTHONPATH:+:$PYTHONPATH}"
+# The publisher is the gateway image. It has no id42-work virtualenv.
 exec setpriv --reuid=nanobot --regid=nanobot --init-groups \
-    /opt/id42-work/venv/bin/python -m id42_agent.tcp_front
+    /app/.venv/bin/python -m id42_agent.tcp_front

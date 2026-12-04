@@ -40,6 +40,12 @@ python3 "$ROOT/docker/id42_agent/exec_lock.py" --self-test \
 grep -qx "exec-lock-self-test-ok" "$WORKDIR/exec-lock-self-test.out" \
   || id42_die "shell lock self-test failed"
 
+echo "== MCP socket bridge rules =="
+PYTHONPATH="$ROOT/docker" python3 -m id42_agent.mcp_transport --self-test \
+  >"$WORKDIR/mcp-transport-self-test.out"
+grep -qx "mcp-transport-self-test-ok" "$WORKDIR/mcp-transport-self-test.out" \
+  || id42_die "MCP socket bridge self-test failed"
+
 echo "== security baseline rules =="
 python3 - "$ROOT/scripts/lib/baseline.py" <<'PY'
 import importlib.util
@@ -58,7 +64,8 @@ cases = [
     ("/root/.ssh", "/tmp/ssh", True),
     ("/var/run/docker.sock", "/var/run/docker.sock", True),
     ("/var/lib/docker/volumes/nanobot-data/_data", "/home/nanobot/.nanobot", False),
-    ("/var/lib/docker/volumes/id42-work-data/_data", "/var/lib/id42-work", False),
+    ("/var/lib/docker/volumes/id42-work-data/_data", "/var/lib/id42-work", True),
+    ("/var/lib/docker/volumes/id42-mcp/_data", "/run/id42-mcp", False),
     ("/home/marcel/id42-work", "/var/lib/id42-work", True),
 ]
 failed = False
@@ -91,8 +98,8 @@ compliant = {
             "Destination": "/id42/entrypoint.sh",
         },
         {
-            "Source": "/var/lib/docker/volumes/id42-work-data/_data",
-            "Destination": "/var/lib/id42-work",
+            "Source": "/var/lib/docker/volumes/id42-mcp/_data",
+            "Destination": "/run/id42-mcp",
         },
     ],
 }
@@ -388,19 +395,17 @@ python3 - "$WORKDIR/mcp.json" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1]))
 server = doc["tools"]["mcpServers"]["id42-work"]
-assert server["command"] == "id42-work"
-assert server["args"] == ["mcp", "serve", "--factory", "id42_agent.mcp_host:server"]
+assert server["command"] == "/app/.venv/bin/python"
+assert server["args"] == ["-m", "id42_agent.mcp_bridge"]
 assert server["toolTimeout"] == 120
-assert server["env"]["PYTHONPATH"] == "/opt/id42-agent:/srv/id42-work-host"
-assert "ID42_WORK_AUTHORITY_KEY_PATH" not in server["env"]
-assert "ID42_WORK_STORAGE" not in server["env"]
-assert "ID42_WORK_DATABASE_URL" not in server["env"]
+assert "env" not in server
 assert "url" not in server
 assert "--http" not in server["args"]
+assert "id42-work-host" not in json.dumps(server)
 assert "ssrfWhitelist" not in doc["tools"]
 assert doc["tools"]["exec"]["enable"] is False
 assert doc["tools"]["cliApps"]["enable"] is False
-print("rendered id42-work server is stdio only")
+print("rendered id42-work server is the socket bridge")
 PY
 
 cat >"$WORKDIR/mcp-default-path.env" <<'EOF'
@@ -419,11 +424,9 @@ python3 - "$WORKDIR/mcp-default-path.json" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1]))
 server = doc["tools"]["mcpServers"]["id42-work"]
-assert server["env"]["PYTHONPATH"] == "/opt/id42-agent"
-assert "ID42_WORK_AUTHORITY_KEY_PATH" not in server["env"]
-assert "ID42_WORK_STORAGE" not in server["env"]
-assert "ID42_WORK_DATABASE_URL" not in server["env"]
-print("default factory PYTHONPATH is the image module path")
+assert server["command"] == "/app/.venv/bin/python"
+assert "env" not in server
+print("default factory settings stay out of the gateway config")
 PY
 
 cat >"$WORKDIR/custom-factory.env" <<'EOF'
@@ -442,9 +445,9 @@ python3 - "$WORKDIR/custom-factory.json" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1]))
 server = doc["tools"]["mcpServers"]["id42-work"]
-assert server["args"] == ["mcp", "serve", "--factory", "myapp.governed:server"]
-assert server["env"]["PYTHONPATH"] == "/opt/id42-agent"
-print("custom factory override is preserved")
+assert server["args"] == ["-m", "id42_agent.mcp_bridge"]
+assert "myapp.governed" not in json.dumps(doc)
+print("custom factory stays out of the gateway config")
 PY
 
 cat >"$WORKDIR/stub-factory.env" <<'EOF'
@@ -463,9 +466,9 @@ python3 - "$WORKDIR/stub-factory.json" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1]))
 server = doc["tools"]["mcpServers"]["id42-work"]
-assert server["args"] == ["mcp", "serve", "--factory", "id42_agent.mcp_stub:server"]
-assert server["env"]["PYTHONPATH"] == "/opt/id42-agent"
-print("stub factory override is preserved")
+assert server["args"] == ["-m", "id42_agent.mcp_bridge"]
+assert "mcp_stub" not in json.dumps(doc)
+print("stub factory stays out of the gateway config")
 PY
 
 cat >"$WORKDIR/authority-key.env" <<'EOF'
@@ -488,9 +491,9 @@ python3 - "$WORKDIR/authority-key.json" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1]))
 server = doc["tools"]["mcpServers"]["id42-work"]
-assert server["env"]["ID42_WORK_AUTHORITY_KEY_PATH"] == "/var/lib/id42-work/keys/authority.key"
-assert server["env"]["PYTHONPATH"] == "/opt/id42-agent"
-print("authority key path is passed to the MCP child")
+assert "env" not in server
+assert "authority.key" not in json.dumps(doc)
+print("authority key path is not written into the gateway config")
 PY
 
 python3 - "$CONFIG_PY" "$WORKDIR" <<'PY'
@@ -534,12 +537,10 @@ if password in stdout.read_text(encoding="utf-8") or url in stdout.read_text(enc
     raise SystemExit("render or summary printed the database URL")
 document = json.loads(rendered.read_text(encoding="utf-8"))
 server = document["tools"]["mcpServers"]["id42-work"]
-if server["env"].get("ID42_WORK_STORAGE") != "postgres":
-    raise SystemExit("postgres storage was not written for the MCP child")
-if server["env"].get("ID42_WORK_DATABASE_URL_FILE") != "/var/lib/id42-work/secrets/database.url":
-    raise SystemExit("postgres file path was not written for the MCP child")
-if "ID42_WORK_DATABASE_URL" in server["env"]:
-    raise SystemExit("postgres URL was written into config")
+if "env" in server:
+    raise SystemExit("postgres storage was written into the gateway config")
+if "database.url" in json.dumps(server):
+    raise SystemExit("postgres file path was written into the gateway config")
 rendered_text = rendered.read_text(encoding="utf-8")
 if password in rendered_text or url in rendered_text:
     raise SystemExit("rendered config contained the database secret")
@@ -557,21 +558,17 @@ sqlite_path = workdir / "sqlite-ignores-url.env"
 sqlite_path.write_text("".join(f"{key}={value}\n" for key, value in sqlite_env.items()), encoding="utf-8")
 sqlite_doc = mod.build_config(mod.load_env_file(sqlite_path))
 sqlite_server = sqlite_doc["tools"]["mcpServers"]["id42-work"]
-if (
-    "ID42_WORK_STORAGE" in sqlite_server["env"]
-    or "ID42_WORK_DATABASE_URL" in sqlite_server["env"]
-    or "ID42_WORK_DATABASE_URL_FILE" in sqlite_server["env"]
-):
+if "env" in sqlite_server or url in json.dumps(sqlite_doc) or password in json.dumps(sqlite_doc):
     raise SystemExit("sqlite config copied the database URL")
 file_env = dict(postgres_env)
 file_env["ID42_WORK_DATABASE_URL_FILE"] = "/var/lib/id42-work/custom-database.url"
 file_doc = mod.build_config(file_env)
-file_server = file_doc["tools"]["mcpServers"]["id42-work"]["env"]
-if file_server.get("ID42_WORK_DATABASE_URL_FILE") != "/var/lib/id42-work/custom-database.url":
-    raise SystemExit("custom database file path was not kept")
-if "ID42_WORK_DATABASE_URL" in file_server or url in json.dumps(file_doc) or password in json.dumps(file_doc):
+file_server = file_doc["tools"]["mcpServers"]["id42-work"]
+if "env" in file_server or "custom-database.url" in json.dumps(file_doc):
+    raise SystemExit("custom database file path was written into the gateway config")
+if url in json.dumps(file_doc) or password in json.dumps(file_doc):
     raise SystemExit("custom database file render copied the URL")
-print("postgres storage is passed to the MCP child and is not printed")
+print("postgres storage stays in the id42-work container and is not printed")
 PY
 
 python3 - "$CONFIG_PY" <<'PY'
@@ -610,13 +607,11 @@ enabled["ID42_WORK_GITHUB_REPOSITORIES"] = "acme/widgets"
 enabled["ID42_WORK_GITHUB_TOKEN_FILE"] = "/var/lib/id42-work/github.token"
 del enabled["GITHUB_TOKEN"]
 doc = mod.build_config(enabled)
-server_env = doc["tools"]["mcpServers"]["id42-work"]["env"]
-assert server_env["ID42_WORK_ODOO_ENABLED"] == "true"
-assert server_env["ID42_WORK_GITHUB_ENABLED"] == "true"
-assert server_env["ODOO_API_KEY_FILE"] == "/var/lib/id42-work/odoo.key"
-assert "ODOO_API_KEY" not in server_env
-assert "GITHUB_TOKEN" not in server_env
-assert "odoo.search" not in json.dumps(server_env)
+server = doc["tools"]["mcpServers"]["id42-work"]
+assert "env" not in server
+assert "odoo.key" not in json.dumps(doc)
+assert "github.token" not in json.dumps(doc)
+assert "odoo.search" not in json.dumps(server)
 inline = dict(enabled)
 inline["ODOO_API_KEY"] = "smoke-odoo-key-do-not-leak"
 del inline["ODOO_API_KEY_FILE"]
@@ -628,7 +623,7 @@ inline["TELEGRAM_ALLOWED_USERS"] = "123456789"
 inline["ID42_WORK_WEB_TOKEN"] = "smoke-operator-token-do-not-leak"
 inline_doc = mod.build_config(inline)
 inline_text = json.dumps(inline_doc)
-inline_env = inline_doc["tools"]["mcpServers"]["id42-work"]["env"]
+inline_server = inline_doc["tools"]["mcpServers"]["id42-work"]
 for secret in (
     "smoke-odoo-key-do-not-leak",
     "smoke-github-token-do-not-leak",
@@ -642,11 +637,9 @@ if inline_doc["channels"]["telegram"]["token"] != "${TELEGRAM_BOT_TOKEN}":
     raise SystemExit("telegram token was not stored as an env reference")
 if inline_doc["channels"]["websocket"]["tokenIssueSecret"] != "${NANOBOT_WEB_TOKEN}":
     raise SystemExit("web token was not stored as an env reference")
-if inline_env.get("ODOO_API_KEY_FILE") != "/var/lib/id42-work/secrets/odoo.key":
-    raise SystemExit("inline odoo key was not replaced with a file path")
-if inline_env.get("ID42_WORK_GITHUB_TOKEN_FILE") != "/var/lib/id42-work/secrets/github.token":
-    raise SystemExit("inline github token was not replaced with a file path")
-if "ODOO_API_KEY" in inline_env or "GITHUB_TOKEN" in inline_env or "ID42_WORK_WEB_TOKEN" in inline_text:
+if "env" in inline_server or "secrets/odoo.key" in inline_text or "secrets/github.token" in inline_text:
+    raise SystemExit("inline connector secret path was written into the gateway config")
+if "ID42_WORK_WEB_TOKEN" in inline_text:
     raise SystemExit("inline connector secret was copied into config")
 both = dict(enabled)
 both["GITHUB_TOKEN"] = "smoke-github-token-do-not-leak"
@@ -670,10 +663,10 @@ if "smoke-github-token-do-not-leak" in json.dumps(doc):
     raise SystemExit("rendered config contained the github token")
 chatter = dict(enabled)
 chatter["ID42_WORK_ODOO_MESSAGE_MODELS"] = "res.partner"
-chatter_env = mod.build_config(chatter)["tools"]["mcpServers"]["id42-work"]["env"]
-if chatter_env.get("ID42_WORK_ODOO_MESSAGE_MODELS") != "res.partner":
-    raise SystemExit("message models were not copied to the MCP child")
-if "ID42_WORK_ODOO_MESSAGE_MODELS" in server_env:
+chatter_server = mod.build_config(chatter)["tools"]["mcpServers"]["id42-work"]
+if "env" in chatter_server or "ID42_WORK_ODOO_MESSAGE_MODELS" in json.dumps(chatter_server):
+    raise SystemExit("message models were written into the gateway config")
+if "env" in server:
     raise SystemExit("a blank message-model list was copied")
 denied = dict(enabled)
 denied["ID42_WORK_ODOO_READ_MODELS"] = "res.partner,res.users"
@@ -838,7 +831,7 @@ import sys
 
 doc = json.load(open(sys.argv[1]))
 services = doc["services"]
-for name in ("nanobot-gateway", "nanobot-upstream"):
+for name in ("nanobot-gateway", "nanobot-upstream", "id42-work"):
     build = services[name].get("build")
     if build:
         raise SystemExit(f"{name} still has a build section: {build!r}")
@@ -935,20 +928,35 @@ if grep -q "probe-key-material" "$WORKDIR/exec-lock-probe.out" \
 then
   id42_die "shell lock probe printed a secret"
 fi
+prepare_work_store() {
+  local env_file=$1
+  local project=$2
+  COMPOSE_PROJECT_NAME=$project \
+    docker compose --env-file "$env_file" -f "$ROOT/docker-compose.yml" \
+    -f "$ROOT/docker/compose.nobuild.yml" \
+    run --pull never --rm --no-deps --user 0 --entrypoint /bin/sh id42-work \
+    -c 'if [ -d /var/lib/id42-work ] && [ ! -L /var/lib/id42-work ]; then chmod 700 /var/lib/id42-work 2>/dev/null || true; find /var/lib/id42-work -xdev -exec chown -h id42work:id42work {} +; fi'
+}
+
+prepare_work_store "$ENV_FILE" "$PROJECT"
 ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
-  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" run --rm --no-deps -T --user 1000 \
+  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" \
+  -f "$ROOT/docker/compose.nobuild.yml" \
+  run --pull never --rm --no-deps -T --user id42work \
   --entrypoint /app/.venv/bin/python \
-  nanobot-gateway - <"$ROOT/scripts/lib/mcp_probe.py" | tee "$WORKDIR/mcp-probe"
+  id42-work - <"$ROOT/scripts/lib/mcp_probe.py" | tee "$WORKDIR/mcp-probe"
 sed -i 's/\r$//' "$WORKDIR/mcp-probe"
 grep -q "mcp-stdio-ok" "$WORKDIR/mcp-probe"
 grep -qx "works=echo,note,note.list" "$WORKDIR/mcp-probe"
 
 echo "== connector registration =="
 ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
-  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" run --rm --no-deps -T --user 1000 \
+  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" \
+  -f "$ROOT/docker/compose.nobuild.yml" \
+  run --pull never --rm --no-deps -T --user id42work \
   --entrypoint /opt/id42-work/venv/bin/python \
   -e PYTHONPATH=/opt/id42-agent \
-  nanobot-gateway -m id42_agent.connector_probe | tee "$WORKDIR/connector-probe.out"
+  id42-work -m id42_agent.connector_probe | tee "$WORKDIR/connector-probe.out"
 sed -i 's/\r$//' "$WORKDIR/connector-probe.out"
 grep -q "connector-probe-ok" "$WORKDIR/connector-probe.out" \
   || id42_die "connector probe did not pass"
@@ -977,7 +985,9 @@ PY
 )
 connector_pages=$(python3 -c 'import sys; print(len([item for item in sys.argv[1].split(",") if item]))' "$connector_works")
 ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
-  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" run --rm --no-deps -T --user 1000 \
+  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" \
+  -f "$ROOT/docker/compose.nobuild.yml" \
+  run --pull never --rm --no-deps -T --user id42work \
   --entrypoint /app/.venv/bin/python \
   -e ID42_WORK_ODOO_ENABLED=true \
   -e ODOO_URL=http://odoo.internal \
@@ -991,7 +1001,7 @@ ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
   -e GITHUB_TOKEN=smoke-github-token-do-not-leak \
   -e ID42_WORK_GITHUB_OPERATION_LOG=/tmp/id42-smoke-github.sqlite \
   -e "ID42_EXPECTED_WORKS=${connector_works}" \
-  nanobot-gateway - <"$ROOT/scripts/lib/mcp_probe.py" | tee "$WORKDIR/mcp-connectors"
+  id42-work - <"$ROOT/scripts/lib/mcp_probe.py" | tee "$WORKDIR/mcp-connectors"
 sed -i 's/\r$//' "$WORKDIR/mcp-connectors"
 grep -q "mcp-stdio-ok" "$WORKDIR/mcp-connectors"
 grep -qx "works=${connector_works}" "$WORKDIR/mcp-connectors"
@@ -1002,10 +1012,12 @@ then
   id42_die "connector MCP probe printed a credential"
 fi
 ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
-  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" run --rm --no-deps -T --user 1000 \
+  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" \
+  -f "$ROOT/docker/compose.nobuild.yml" \
+  run --pull never --rm --no-deps -T --user id42work \
   --entrypoint /app/.venv/bin/python \
   -e ID42_MCP_FACTORY=id42_agent.mcp_stub:server \
-  nanobot-gateway - <"$ROOT/scripts/lib/mcp_probe.py" | tee "$WORKDIR/mcp-stub"
+  id42-work - <"$ROOT/scripts/lib/mcp_probe.py" | tee "$WORKDIR/mcp-stub"
 sed -i 's/\r$//' "$WORKDIR/mcp-stub"
 grep -q "mcp-stdio-ok" "$WORKDIR/mcp-stub"
 grep -qx "works=" "$WORKDIR/mcp-stub"
@@ -1108,11 +1120,71 @@ if [[ "$healthy" != "1" ]]; then
 fi
 echo "OK compose healthcheck is healthy"
 
-echo "== id42-work store survives a container restart =="
+echo "== id42-work is a separate container =="
+work_container=$(ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
+  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" ps -q id42-work)
+[[ -n "$work_container" ]] || id42_die "id42-work container is not running"
+work_uid=$(ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
+  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" exec -T id42-work \
+  /bin/sh -c 'awk "/^Uid:/{print \$2}" /proc/1/status')
+work_uid=${work_uid//$'\r'/}
+[[ "$work_uid" == "1001" ]] || id42_die "id42-work pid 1 is uid ${work_uid}, expected 1001"
+work_cap=$(ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
+  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" exec -T id42-work \
+  /bin/sh -c 'awk "/^CapEff:/{print \$2}" /proc/1/status')
+work_cap=${work_cap//$'\r'/}
+[[ "$work_cap" == "0000000000000000" ]] || id42_die "id42-work pid 1 CapEff is ${work_cap}"
+echo "OK id42-work pid 1 is uid 1001 with no effective capabilities"
 ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
-  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" run --rm --no-deps -T --user 1000 \
-  --entrypoint /app/.venv/bin/python \
-  nanobot-gateway - persist-start <"$ROOT/scripts/lib/mcp_probe.py" | tee "$WORKDIR/persist-start.out"
+  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" exec -T nanobot-gateway \
+  /app/.venv/bin/python - <<'PY'
+import os
+import sys
+visible = [path for path in ("/var/lib/id42-work", "/opt/id42-work", "/usr/local/bin/id42-work") if os.path.lexists(path)]
+if visible:
+    print("gateway can see " + ",".join(visible), file=sys.stderr)
+    raise SystemExit(1)
+print("gateway-blind")
+PY
+echo "OK gateway cannot see the id42-work store or virtualenv"
+python3 - "$container" "$work_container" "$PROJECT" <<'PY'
+import json
+import subprocess
+import sys
+
+gateway, work, project = sys.argv[1:]
+
+def networks(container):
+    info = json.loads(subprocess.check_output(["docker", "inspect", container], text=True))[0]
+    return set((info.get("NetworkSettings") or {}).get("Networks") or {})
+
+gateway_nets = networks(gateway)
+work_nets = networks(work)
+store = f"{project}_id42-store"
+database = f"{project}_id42-db"
+if gateway_nets != {store}:
+    raise SystemExit(f"gateway networks are {sorted(gateway_nets)}")
+if work_nets != {database}:
+    raise SystemExit(f"id42-work networks are {sorted(work_nets)}")
+print("networks-ok")
+PY
+echo "OK gateway and id42-work share no network"
+
+echo "== id42-work store survives a container restart =="
+bridge_probe() {
+  ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
+    docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" exec -T \
+    -e ID42_MCP_COMMAND="/app/.venv/bin/python -m id42_agent.mcp_bridge" \
+    nanobot-gateway \
+    setpriv --reuid=nanobot --regid=nanobot --init-groups \
+    /app/.venv/bin/python - "$@" <"$ROOT/scripts/lib/mcp_probe.py"
+}
+bridge_probe | tee "$WORKDIR/bridge-probe.out"
+sed -i 's/\r$//' "$WORKDIR/bridge-probe.out"
+grep -q "mcp-stdio-ok" "$WORKDIR/bridge-probe.out" \
+  || id42_die "gateway did not reach id42-work over the socket"
+echo "OK gateway reached id42-work over the socket"
+bridge_probe persist-start | tee "$WORKDIR/persist-start.out"
 echo_id=$(awk -F= '/^execution_id=/{print $2}' "$WORKDIR/persist-start.out")
 note_id=$(awk -F= '/^note_execution_id=/{print $2}' "$WORKDIR/persist-start.out")
 note_status=$(awk -F= '/^note_status=/{print $2}' "$WORKDIR/persist-start.out")
@@ -1121,30 +1193,37 @@ note_status=$(awk -F= '/^note_status=/{print $2}' "$WORKDIR/persist-start.out")
 ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
   docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" restart nanobot-gateway
 wait_gateway
-ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
-  docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" run --rm --no-deps -T --user 1000 \
-  --entrypoint /app/.venv/bin/python \
-  nanobot-gateway - persist-check "$echo_id" "$note_id" <"$ROOT/scripts/lib/mcp_probe.py" \
-  | tee "$WORKDIR/persist-check.out"
+bridge_probe persist-check "$echo_id" "$note_id" | tee "$WORKDIR/persist-check.out"
 grep -q "persist-ok" "$WORKDIR/persist-check.out"
 grep -q "execution_pages=2" "$WORKDIR/persist-check.out" \
   || id42_die "list_executions did not return one page per execution"
 echo "OK id42-work executions are still listed after a gateway restart"
 
 echo "== id42-work native approvals =="
-gateway_run() {
+work_run() {
   ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
-    docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" run --rm --no-deps -T --user 1000 \
+    docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" \
+    -f "$ROOT/docker/compose.nobuild.yml" \
+    run --pull never --rm --no-deps -T --user id42work \
     "$@"
 }
 
 probe_cmd() {
-  gateway_run --entrypoint /app/.venv/bin/python nanobot-gateway - "$@" <"$ROOT/scripts/lib/mcp_probe.py"
+  bridge_probe "$@"
+}
+
+# The factory's own stderr. The socket bridge only copies the MCP stream,
+# so a startup refusal is visible in the id42-work container, not on the
+# gateway command's stderr.
+server_probe() {
+  work_run --entrypoint /opt/id42-work/venv/bin/python \
+    -e "PYTHONPATH=/opt/id42-agent" \
+    id42-work - <"$ROOT/scripts/lib/mcp_probe.py"
 }
 
 approvals_cmd() {
-  gateway_run --entrypoint /usr/local/bin/id42-work -e "PYTHONPATH=/opt/id42-agent" \
-    nanobot-gateway approvals "$@"
+  work_run --entrypoint /usr/local/bin/id42-work -e "PYTHONPATH=/opt/id42-agent" \
+    id42-work approvals "$@"
 }
 
 approval_id_for() {
@@ -1373,15 +1452,15 @@ else:
     print("connected")' "$2" "$3"
 }
 web_store_ip=$(network_ip "$web_id" "${PROJECT}_id42-store")
+web_db_ip=$(network_ip "$web_id" "${PROJECT}_id42-db")
 publish_ip=$(network_ip "$publish_id" "${PROJECT}_id42-operator")
-[[ -n "$web_store_ip" && -n "$publish_ip" ]] || id42_die "operator UI addresses are missing"
+[[ -z "$web_store_ip" ]] || id42_die "operator UI is attached to the store network"
+[[ -n "$web_db_ip" && -n "$publish_ip" ]] || id42_die "operator UI addresses are missing"
 [[ "$(tcp_probe "${PROJECT}_default" "$publish_ip" 8767)" == "blocked" ]] \
   || id42_die "a container on the default network reached the operator publisher"
-[[ "$(tcp_probe "${PROJECT}_default" "$web_store_ip" 8767)" == "blocked" ]] \
-  || id42_die "a container on the default network reached the operator forwarder"
 store_probe=$(ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
   docker compose --env-file "$ENV_FILE" -f "$ROOT/docker-compose.yml" exec -T \
-  -e ID42_PROBE_HOST="$web_store_ip" -e ID42_PROBE_PORT=8767 \
+  -e ID42_PROBE_HOST="$publish_ip" -e ID42_PROBE_PORT=8767 \
   nanobot-gateway /app/.venv/bin/python - <<'PY'
 import os, socket
 sock = socket.socket()
@@ -1396,7 +1475,7 @@ PY
 )
 store_probe=${store_probe//$'\r'/}
 [[ "$store_probe" == "blocked" ]] \
-  || id42_die "the gateway reached the operator forwarder on the store network"
+  || id42_die "the gateway reached the operator publisher"
 
 ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
   docker compose --env-file "$ENV_FILE" --profile id42-work-web -f "$ROOT/docker-compose.yml" \
@@ -1522,9 +1601,9 @@ echo "OK id42-work approvals list, approve --resume, and reject"
 
 echo "== authority key survives an MCP host restart =="
 authority_cmd() {
-  gateway_run --entrypoint /opt/id42-work/venv/bin/python \
+  work_run --entrypoint /opt/id42-work/venv/bin/python \
     -e "PYTHONPATH=/opt/id42-agent" \
-    nanobot-gateway - "$@" <"$ROOT/scripts/lib/authority_restart.py"
+    id42-work - "$@" <"$ROOT/scripts/lib/authority_restart.py"
 }
 
 auth_field() {
@@ -1598,10 +1677,10 @@ echo "OK operator approval verifies after the MCP host restarts"
 
 authority_key=$(id42_authority_key_path "$ENV_FILE")
 loose_fail() {
-  gateway_run --entrypoint /bin/sh nanobot-gateway -c "chmod 600 ${authority_key}" || true
+  work_run --entrypoint /bin/sh id42-work -c "chmod 600 ${authority_key}" || true
   id42_die "$1"
 }
-gateway_run --entrypoint /bin/sh nanobot-gateway -c "chmod 644 ${authority_key}"
+work_run --entrypoint /bin/sh id42-work -c "chmod 644 ${authority_key}"
 if authority_cmd refuse >"$WORKDIR/authority-loose.out" 2>"$WORKDIR/authority-loose.err"; then
   :
 else
@@ -1613,7 +1692,7 @@ grep -qx "refused reason=permissions" "$WORKDIR/authority-loose.out" \
 if grep -q 'id42a1\.' "$WORKDIR/authority-loose.out" "$WORKDIR/authority-loose.err"; then
   loose_fail "the permission refusal printed an actor credential"
 fi
-if probe_cmd >"$WORKDIR/authority-loose-mcp.out" 2>"$WORKDIR/authority-loose-mcp.err"; then
+if server_probe >"$WORKDIR/authority-loose-mcp.out" 2>"$WORKDIR/authority-loose-mcp.err"; then
   loose_fail "MCP host accepted a mode 0644 authority key"
 fi
 if ! grep -q "permissions are too open" "$WORKDIR/authority-loose-mcp.err" \
@@ -1621,7 +1700,7 @@ if ! grep -q "permissions are too open" "$WORKDIR/authority-loose-mcp.err" \
   cat "$WORKDIR/authority-loose-mcp.err" >&2 || true
   loose_fail "MCP host did not report that the authority key permissions are too open"
 fi
-gateway_run --entrypoint /bin/sh nanobot-gateway -c "chmod 600 ${authority_key}"
+work_run --entrypoint /bin/sh id42-work -c "chmod 600 ${authority_key}"
 probe_cmd | tee "$WORKDIR/authority-restored.out"
 sed -i 's/\r$//' "$WORKDIR/authority-restored.out"
 grep -q "mcp-stdio-ok" "$WORKDIR/authority-restored.out" \
@@ -1630,9 +1709,9 @@ echo "OK a mode 0644 authority key is refused"
 
 echo "== id42-work uncertain note reconciliation =="
 crash_cmd() {
-  gateway_run --entrypoint /opt/id42-work/venv/bin/python \
+  work_run --entrypoint /opt/id42-work/venv/bin/python \
     -e "PYTHONPATH=/opt/id42-agent" \
-    nanobot-gateway - "$@" <"$ROOT/scripts/lib/reconcile_crash.py"
+    id42-work - "$@" <"$ROOT/scripts/lib/reconcile_crash.py"
 }
 
 crash_field() {
@@ -1748,8 +1827,8 @@ grep -q '"journal_status": "UNCERTAIN"' "$WORKDIR/reconcile-show.out" \
 grep -q '"work_id": "note"' "$WORKDIR/reconcile-show.out" \
   || id42_die "work-reconcile.sh show did not report the note work"
 
-if gateway_run --entrypoint /usr/local/bin/id42-work -e "PYTHONPATH=/opt/id42-agent" \
-  nanobot-gateway reconcile abandon "$abandon_exec" "$abandon_action" \
+if work_run --entrypoint /usr/local/bin/id42-work -e "PYTHONPATH=/opt/id42-agent" \
+  id42-work reconcile abandon "$abandon_exec" "$abandon_action" \
   --factory id42_agent.mcp_host:server \
   --actor id42-agent \
   --reason "the execution actor must not decide" \
@@ -1824,11 +1903,12 @@ governed_process_crashes() {
     local errors=$WORKDIR/${prefix}-${name}.err
     if ! COMPOSE_PROJECT_NAME=$project \
       docker compose --env-file "$env_file" -f "$ROOT/docker-compose.yml" \
-      run --rm --no-deps -T --user 1000 \
+      -f "$ROOT/docker/compose.nobuild.yml" \
+      run --pull never --rm --no-deps -T --user id42work \
       --entrypoint /opt/id42-work/venv/bin/python \
       -e PYTHONPATH=/opt/id42-agent \
       -v "$ROOT/scripts/lib/process_crash.py:/tmp/process_crash.py:ro" \
-      nanobot-gateway /tmp/process_crash.py "$@" >"$file" 2>"$errors"
+      id42-work /tmp/process_crash.py "$@" >"$file" 2>"$errors"
     then
       cat "$errors" >&2 || true
       id42_die "process crash ${name} failed"
@@ -2108,11 +2188,15 @@ if ! grep -q "OK: docker buildx " "$WORKDIR/doctor.out" \
   id42_die "doctor did not accept the host Buildx"
 fi
 refuse_buildkit_output "doctor" "$WORKDIR/doctor.out" "$WORKDIR/doctor.err"
+if ! grep -q "OK: gateway reached id42-work over the socket" "$WORKDIR/doctor.out"; then
+  cat "$WORKDIR/doctor.err" >&2
+  id42_die "doctor did not confirm the socket bridge"
+fi
 if ! grep -q "OK: id42-work MCP server answered on stdio" "$WORKDIR/doctor.out"; then
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not confirm the id42-work MCP server"
 fi
-if ! grep -q "OK: id42-work config is stdio-only" "$WORKDIR/doctor.out"; then
+if ! grep -q "OK: id42-work config is the socket bridge" "$WORKDIR/doctor.out"; then
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not confirm the id42-work config"
 fi
@@ -2128,9 +2212,13 @@ if ! grep -q "OK: id42-work store is writable, mounted, and opens SQLite" "$WORK
   cat "$WORKDIR/doctor.err" >&2
   id42_die "doctor did not confirm the id42-work store"
 fi
-if ! grep -q "OK: id42-work storage config has no MCP server env to compare" "$WORKDIR/doctor.out"; then
+if ! grep -q "OK: id42-work storage config matches ID42_WORK_STORAGE" "$WORKDIR/doctor.out"; then
   cat "$WORKDIR/doctor.err" >&2
-  id42_die "doctor did not report the absent storage config"
+  id42_die "doctor did not confirm the storage config"
+fi
+if ! grep -q "OK: gateway cannot read the id42-work store" "$WORKDIR/doctor.out"; then
+  cat "$WORKDIR/doctor.err" >&2
+  id42_die "doctor did not confirm the gateway is isolated from the store"
 fi
 if ! grep -q "OK: config.json does not contain inline secret values" "$WORKDIR/doctor.out"; then
   cat "$WORKDIR/doctor.err" >&2
@@ -2280,7 +2368,8 @@ pg_compose() {
 pg_run() {
   COMPOSE_PROJECT_NAME=$PG_PROJECT \
     docker compose --env-file "$PG_ENV" -f "$ROOT/docker-compose.yml" \
-    run --rm --no-deps -T --user 1000 "$@"
+    -f "$ROOT/docker/compose.nobuild.yml" \
+    run --pull never --rm --no-deps -T --user id42work "$@"
 }
 
 ID42_ENV_FILE=$ENV_FILE COMPOSE_PROJECT_NAME=$PROJECT \
@@ -2290,6 +2379,7 @@ ID42_ENV_FILE=$PG_ENV COMPOSE_PROJECT_NAME=$PG_PROJECT \
   "$ROOT/scripts/bootstrap.sh" >"$WORKDIR/pg-bootstrap.log"
 scan_secrets "$WORKDIR/pg-bootstrap.log"
 grep -q "Initialized config.json" "$WORKDIR/pg-bootstrap.log"
+prepare_work_store "$PG_ENV" "$PG_PROJECT"
 
 pg_compose up -d postgres
 pg_ready=0
@@ -2314,7 +2404,7 @@ fi
 
 pg_run --entrypoint /opt/id42-work/venv/bin/python \
   -e "PYTHONPATH=/opt/id42-agent" \
-  nanobot-gateway - <<'PY' | tee "$WORKDIR/pg-migrate.out"
+  id42-work - <<'PY' | tee "$WORKDIR/pg-migrate.out"
 import id42_agent.mcp_host as host
 
 backend, version = host.storage_status()
@@ -2362,6 +2452,11 @@ exec_on = document["tools"]["exec"]["enable"] is not False
 cli_on = document["tools"]["cliApps"]["enable"] is not False
 if exec_on or cli_on:
     raise SystemExit("shell tools were left on")
+server = document["tools"]["mcpServers"]["id42-work"]
+if server.get("command") != "/app/.venv/bin/python" or server.get("args") != ["-m", "id42_agent.mcp_bridge"]:
+    raise SystemExit("postgres config is not the socket bridge")
+if server.get("env"):
+    raise SystemExit("postgres config carries an environment map")
 print("postgres shell flags are off")
 PY
 pg_compose logs nanobot-gateway >"$WORKDIR/pg-gateway.log" 2>&1
@@ -2374,8 +2469,47 @@ pg_compose exec -T -u 1000 nanobot-gateway \
 grep -qx "id42-exec-lock=locked" "$WORKDIR/pg-lock.out" \
   || id42_die "postgres gateway shell lock is not locked"
 scan_secrets "$WORKDIR/pg-lock.out" "$WORKDIR/pg-lock.err"
+# setpriv clears the dumpable flag, so /proc/1/environ inside the container
+# is not readable without CAP_SYS_PTRACE. The host pid is readable by root.
+# The check prints only the variable name.
+work_cid=$(pg_compose ps -q id42-work)
+host_pid=$(docker inspect --format '{{.State.Pid}}' "$work_cid")
+python3 - "$work_cid" "$host_pid" <<'PY' | tee "$WORKDIR/pg-pid1.out"
+import json
+import pathlib
+import subprocess
+import sys
 
-pg_run --entrypoint /app/.venv/bin/python nanobot-gateway - start-note "pg-approve-note" "pg-approve" \
+cid, pid = sys.argv[1:]
+inspected = json.loads(subprocess.check_output(["docker", "inspect", cid]))
+configured = {}
+for item in inspected[0]["Config"]["Env"] or []:
+    key, sep, value = item.partition("=")
+    if sep:
+        configured[key] = value
+path = pathlib.Path(f"/proc/{pid}/environ")
+try:
+    raw = path.read_bytes()
+except PermissionError:
+    raw = subprocess.check_output(["sudo", "-n", "cat", str(path)])
+text = raw.decode("latin1")
+for name in ("ID42_WORK_DATABASE_URL", "ODOO_API_KEY", "GITHUB_TOKEN"):
+    value = configured.get(name, "").strip()
+    if value and value in text:
+        raise SystemExit(f"pid 1 environment still contains {name}")
+print("pid1-clean")
+PY
+sed -i 's/\r$//' "$WORKDIR/pg-pid1.out"
+grep -qx "pid1-clean" "$WORKDIR/pg-pid1.out" \
+  || id42_die "id42-work pid 1 still has an inline secret"
+if pg_compose exec -T nanobot-gateway /app/.venv/bin/python -c 'import socket; socket.getaddrinfo("postgres", 5432)' \
+  >"$WORKDIR/pg-dns.out" 2>"$WORKDIR/pg-dns.err"
+then
+  id42_die "the gateway resolved postgres"
+fi
+echo "OK the gateway cannot resolve postgres"
+
+pg_run --entrypoint /app/.venv/bin/python id42-work - start-note "pg-approve-note" "pg-approve" \
   <"$ROOT/scripts/lib/mcp_probe.py" | tee "$WORKDIR/pg-approve-start.out"
 sed -i 's/\r$//' "$WORKDIR/pg-approve-start.out"
 scan_secrets "$WORKDIR/pg-approve-start.out"
@@ -2403,7 +2537,7 @@ grep -q "resumed=true" "$WORKDIR/pg-approve-decision.out" \
   || id42_die "postgres approval did not resume in a second process"
 grep -q "decision_actor_id=id42-operator" "$WORKDIR/pg-approve-decision.out" \
   || id42_die "postgres approval did not record id42-operator"
-pg_run --entrypoint /app/.venv/bin/python nanobot-gateway - execution-status "$pg_exec" \
+pg_run --entrypoint /app/.venv/bin/python id42-work - execution-status "$pg_exec" \
   <"$ROOT/scripts/lib/mcp_probe.py" | tee "$WORKDIR/pg-approve-status.out"
 sed -i 's/\r$//' "$WORKDIR/pg-approve-status.out"
 scan_secrets "$WORKDIR/pg-approve-status.out"
@@ -2413,7 +2547,7 @@ echo "OK postgres approval resumes across processes"
 
 pg_run --entrypoint /opt/id42-work/venv/bin/python \
   -e "PYTHONPATH=/opt/id42-agent" \
-  nanobot-gateway - crash before "pg-recon-note" "pg-recon" \
+  id42-work - crash before "pg-recon-note" "pg-recon" \
   <"$ROOT/scripts/lib/reconcile_crash.py" | tee "$WORKDIR/pg-crash.out"
 sed -i 's/\r$//' "$WORKDIR/pg-crash.out"
 scan_secrets "$WORKDIR/pg-crash.out"
@@ -2435,7 +2569,7 @@ grep -q "decision_actor_id=id42-operator" "$WORKDIR/pg-abandon.out" \
   || id42_die "postgres reconcile did not record id42-operator"
 pg_run --entrypoint /opt/id42-work/venv/bin/python \
   -e "PYTHONPATH=/opt/id42-agent" \
-  nanobot-gateway - inspect "$pg_recon" "pg-recon-note" \
+  id42-work - inspect "$pg_recon" "pg-recon-note" \
   <"$ROOT/scripts/lib/reconcile_crash.py" | tee "$WORKDIR/pg-inspect.out"
 sed -i 's/\r$//' "$WORKDIR/pg-inspect.out"
 scan_secrets "$WORKDIR/pg-inspect.out"
@@ -2459,7 +2593,7 @@ pg_rotated=$(auth_field signing_key_id "$WORKDIR/pg-rotate.out")
 
 pg_run --entrypoint /opt/id42-work/venv/bin/python \
   -e "PYTHONPATH=/opt/id42-agent" \
-  nanobot-gateway - <<'PY' | tee "$WORKDIR/pg-files.out"
+  id42-work - <<'PY' | tee "$WORKDIR/pg-files.out"
 import os
 import stat
 from pathlib import Path

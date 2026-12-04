@@ -12,15 +12,15 @@ This repository, released as id42-agent 0.1.0. One person, one machine.
 - Telegram long polling with a mandatory allowlist when enabled
 - Shell tool off, workspace restriction on
 - First-boot config that does not overwrite later WebUI edits
-- id42-work v0.1.0 (`id42-work[mcp,postgres,web]`) installed in the image, attached over stdio only when `ID42_WORK_ENABLED=true`
+- id42-work v0.1.0 (`id42-work[mcp,postgres,web]`) in its own image, reached over a Unix socket when `ID42_WORK_ENABLED=true`
 - SQLite by default, with an optional `postgres` Compose profile
-- `scripts/doctor.sh` and a CI smoke test that checks that the gateway becomes healthy, that `id42-work mcp serve` answers on stdio, and that Postgres can take an approval and one reconciliation
+- `scripts/doctor.sh` and a CI smoke test that checks that the gateway becomes healthy, that the socket bridge reaches `id42-work`, and that Postgres can take an approval and one reconciliation
 
 Out of this version: backup and restore, and a standalone API.
 
 ## v0.2 — governed agent
 
-The agent still decides what it wants to do. ID42 Work governs what is allowed to run. The stdio attachment is in the image. The default factory registers `echo`, `note.list`, and `note`. Executions are stored in SQLite on `id42-work-data`, or in Postgres when that profile is selected. What is still open:
+The agent still decides what it wants to do. ID42 Work governs what is allowed to run. The server is its own container, reached over a Unix socket. The default factory registers `echo`, `note.list`, and `note`. Executions are stored in SQLite on `id42-work-data`, or in Postgres when that profile is selected. What is still open:
 
 - Works and policies supplied by the operator, beyond those three. Set `ID42_WORK_FACTORY` to replace the default. `id42_agent.mcp_stub:server` keeps the empty in-memory server
 - Approvals and reconciliation in the optional `id42-work-web` profile, against the same store and authority key. The nanobot WebUI still has no approval controls. Decisions stay outside the MCP server. `scripts/work-approve.sh` runs `id42-work approvals` for the default factory. `scripts/work-reconcile.sh` runs `id42-work reconcile`. The note provider probes an uncertain append on resume. The server still has no approve, reject, or reconcile tool

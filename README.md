@@ -2,7 +2,7 @@
 
 Self-hosted, personal distribution of [nanobot](https://github.com/HKUDS/nanobot) for daily use with an existing Ollama server, optional Telegram, and the bundled WebUI.
 
-This repository does not fork the agent. It pins one upstream commit, builds that Dockerfile, and supplies a tighter Compose file plus a first-boot config. The agent decides what to do. ID42 Work governs execution through `id42-work[mcp,postgres,web]`, installed in the image and attached over stdio when you opt in. See [ID42 Work](docs/id42-work.md).
+This repository does not fork the agent. It pins one upstream commit, builds that Dockerfile, and supplies a tighter Compose file plus a first-boot config. The agent decides what to do. ID42 Work governs execution through `id42-work[mcp,postgres,web]`, in its own image and reached over a Unix socket when you opt in. See [ID42 Work](docs/id42-work.md).
 
 ## Pin
 
@@ -26,7 +26,7 @@ nanobot is MIT licensed (see `NOTICE`). Original files in this repository are Ap
 - Ollama via `providers.ollama.apiBase` (default: the host, through `host.docker.internal`)
 - Telegram off until you set a token and an allowlist
 - Shell tool off, workspace restriction on
-- `id42-work` on `PATH`. The MCP server is off until `ID42_WORK_ENABLED=true`, then it is a stdio child of the gateway. No extra published port. The default factory stores executions in SQLite and registers `echo`, `note`, and `note.list`. `ID42_WORK_STORAGE=postgres` with the `postgres` profile uses Postgres instead. The authority key stays on `id42-work-data`
+- The id42-work image. The MCP server is off until `ID42_WORK_ENABLED=true`, then the gateway reaches it over a Unix socket. No extra published port. The default factory stores executions in SQLite and registers `echo`, `note`, and `note.list`. `ID42_WORK_STORAGE=postgres` with the `postgres` profile uses Postgres instead. The authority key stays on `id42-work-data`, mounted only in the id42-work container
 - `scripts/work-approve.sh` runs `id42-work approvals` for that factory. `approve` resumes the execution as the host actor
 - `scripts/work-reconcile.sh` runs `id42-work reconcile` for that factory. The note provider probes an uncertain append. The operator can mark it applied, not applied, or abandon it
 - The factory, the approval command, and the reconcile command share one HMAC key file on `id42-work-data`. `scripts/work-rotate-key.sh` retires the current key and prints only the new key id
@@ -106,7 +106,7 @@ Changing `OLLAMA_MODEL`, the Ollama URL, or the Telegram token in `.env` after t
 
 ## Security sketch
 
-Ports are published on loopback only. The gateway and the operator UI are not on the Compose default network, so a container attached only to that network cannot open them. The container drops all capabilities except `CHOWN`, `SETGID`, and `SETUID`, which the upstream entrypoint needs to fix volume ownership and drop to uid 1000. `no-new-privileges` is set. The Docker socket and the host home directory are not mounted. The health route is unauthenticated, which is why it stays on loopback.
+Ports are published on loopback only. The gateway and the operator UI are not on the Compose default network, so a container attached only to that network cannot open them. The gateway drops all capabilities except `CHOWN`, `SETGID`, and `SETUID`, which the upstream entrypoint needs to fix volume ownership and drop to uid 1000. The id42-work container also has `DAC_OVERRIDE` and `DAC_READ_SEARCH` while its entrypoint is root, then drops to uid 1001 with no capabilities. `no-new-privileges` is set. The Docker socket and the host home directory are not mounted. The health route is unauthenticated, which is why it stays on loopback.
 
 The nanobot WebUI on `127.0.0.1:8765` stays on. It requires `NANOBOT_WEB_TOKEN`. Chat tools that go through `id42-work` still wait for approval. The WebUI can also change gateway settings. While id42-work is enabled, it cannot turn the shell or the CLI-apps tool back on. While id42-work is off, it can still turn the shell on. That is an upstream control plane on the same port, and this distribution does not remove it. See [Security](docs/security.md).
 

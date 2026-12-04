@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Speak to id42-work's stdio MCP server.
+"""Speak to id42-work's MCP server.
 
-Starts ``id42-work mcp serve --factory <module:callable>`` and the initialize
-handshake (protocol 2025-03-26). Does not open a socket.
+Starts ``id42-work mcp serve --factory <module:callable>`` unless
+``ID42_MCP_COMMAND`` names another argv. The gateway sets that to the
+socket bridge. The command is split on whitespace and must not contain
+shell metacharacters. The initialize handshake is protocol 2025-03-26.
 
 Commands:
 
@@ -49,6 +51,18 @@ _EXPECTED_TOOLS = (
 _ECHO_TEXT = "smoke-persist"
 _NOTE_TEXT = "smoke-note"
 _NOTE_KEY = "smoke-note"
+
+
+def _mcp_command() -> list[str]:
+    raw = os.environ.get("ID42_MCP_COMMAND", "").strip()
+    if not raw:
+        return ["id42-work", "mcp", "serve", "--factory", _FACTORY]
+    if any(char in raw for char in "|&;<>$`\\\"'(){}[]!*?"):
+        _fail("ID42_MCP_COMMAND contains a shell metacharacter", b"")
+    parts = raw.split()
+    if not parts or any(not part or part.startswith("-") and part != "-m" for part in parts):
+        _fail("ID42_MCP_COMMAND is not a direct argv", b"")
+    return parts
 
 
 def _fail(message: str, stderr: bytes) -> None:
@@ -124,7 +138,7 @@ class _Session:
     def __init__(self) -> None:
         self.stderr_chunks: list[bytes] = []
         self.proc = subprocess.Popen(
-            ["id42-work", "mcp", "serve", "--factory", _FACTORY],
+            _mcp_command(),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

@@ -35,8 +35,8 @@ python3 "$CONFIG_PY" assert-mcp --env-file "$ENV_FILE" --config "$rendered"
 python3 "$CONFIG_PY" compose-version >/dev/null
 python3 "$CONFIG_PY" buildx-version >/dev/null
 
-echo "Building the pinned nanobot image and installing id42-work (first build fetches upstream and can take several minutes)..."
-id42_compose "$ENV_FILE" -f "$ROOT/docker-compose.yml" build nanobot-upstream nanobot-gateway
+echo "Building the pinned nanobot image and the id42-work image (first build fetches upstream and can take several minutes)..."
+id42_compose "$ENV_FILE" -f "$ROOT/docker-compose.yml" build nanobot-upstream nanobot-gateway id42-work
 
 # The image creates /home/nanobot/.nanobot as uid 1000. With cap_drop ALL, root
 # cannot write that directory (no CAP_DAC_OVERRIDE). chown of the mount point
@@ -48,10 +48,6 @@ state=$(
     --entrypoint /bin/sh nanobot-gateway \
     -c 'set -eu
 chown nanobot:nanobot /home/nanobot/.nanobot
-if [ -d /var/lib/id42-work ]; then
-  chmod 700 /var/lib/id42-work 2>/dev/null || true
-  chown nanobot:nanobot /var/lib/id42-work
-fi
 if [ -f /home/nanobot/.nanobot/config.json ]; then echo id42-state=present; else echo id42-state=missing; fi' \
     | sed -n 's/^id42-state=//p' \
     | tail -n 1

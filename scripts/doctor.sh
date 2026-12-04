@@ -172,20 +172,19 @@ PY
   fi
 fi
 
-if id42_gateway_run "$ENV_FILE" "$ROOT" --rm --no-deps --user 0 --entrypoint /bin/sh nanobot-gateway \
-  -c 'chmod 700 /var/lib/id42-work 2>/dev/null || true; chown nanobot:nanobot /var/lib/id42-work'
+if id42_work_run "$ENV_FILE" "$ROOT" --rm --no-deps --user 0 --entrypoint /bin/sh id42-work \
+  -c 'if [ -d /var/lib/id42-work ] && [ ! -L /var/lib/id42-work ]; then chmod 700 /var/lib/id42-work 2>/dev/null || true; find /var/lib/id42-work -xdev -exec chown -h id42work:id42work {} +; fi'
 then
-  good "id42-work store directory is owned by the gateway user"
+  good "id42-work store directory is owned by the work user"
 else
   bad "could not prepare the id42-work store directory"
 fi
 
 store_out=$(mktemp)
-if id42_gateway_run "$ENV_FILE" "$ROOT" --rm --no-deps -T --user 1000 \
+if id42_work_run "$ENV_FILE" "$ROOT" --rm --no-deps -T --user id42work \
   --entrypoint /opt/id42-work/venv/bin/python \
   -e "PYTHONPATH=/opt/id42-agent" \
-  nanobot-gateway - <<'PY' | tee "$store_out"
-import json
+  id42-work - <<'PY' | tee "$store_out"
 import os
 from pathlib import Path
 
@@ -212,63 +211,14 @@ except RuntimeError as exc:
     raise SystemExit(1) from None
 print(f"store-ok backend={backend} schema={version}")
 
-config_path = Path("/home/nanobot/.nanobot/config.json")
-names = []
-if config_path.is_file():
-    text = config_path.read_text(encoding="utf-8", errors="replace")
-    for name in (
-        "NANOBOT_WEB_TOKEN",
-        "TELEGRAM_BOT_TOKEN",
-        "ID42_WORK_DATABASE_URL",
-        "ID42_POSTGRES_PASSWORD",
-        "ODOO_API_KEY",
-        "GITHUB_TOKEN",
-        "ID42_WORK_WEB_TOKEN",
-    ):
-        value = os.environ.get(name, "").strip()
-        if len(value) >= 8 and value in text:
-            names.append(name)
-    if names:
-        print("config-secrets-names=" + ",".join(names))
-    else:
-        print("config-secrets-clean")
-else:
-    print("config-secrets-absent")
-if not config_path.is_file():
-    print("storage-config-absent")
-    raise SystemExit(0)
-document = json.loads(config_path.read_text(encoding="utf-8"))
-tools = document.get("tools") if isinstance(document, dict) else None
-servers = tools.get("mcpServers") if isinstance(tools, dict) else None
-server = servers.get("id42-work") if isinstance(servers, dict) else None
-if not isinstance(server, dict):
-    print("storage-config-absent")
-    raise SystemExit(0)
-extra = server.get("env") if isinstance(server.get("env"), dict) else {}
-configured = extra.get("ID42_WORK_STORAGE", "")
-configured_url = extra.get("ID42_WORK_DATABASE_URL", "")
-configured_file = extra.get("ID42_WORK_DATABASE_URL_FILE", "")
-if (
-    not isinstance(configured, str)
-    or not isinstance(configured_url, str)
-    or not isinstance(configured_file, str)
-):
-    print("store-backend: config storage settings are not strings")
+configured = os.environ.get("ID42_WORK_STORAGE", "").strip().lower() or "sqlite"
+if configured != backend:
+    print("store-backend: ID42_WORK_STORAGE does not match the opened backend")
     raise SystemExit(1)
-configured = configured.strip().lower()
-configured_url = configured_url.strip()
-configured_file = configured_file.strip()
-expected_url = os.environ.get("ID42_WORK_DATABASE_URL", "").strip() if backend == "postgres" else ""
-file_ok = configured_file.startswith("/") and ".." not in configured_file.split("/")
-if backend == "sqlite":
-    aligned = configured in {"", "sqlite"} and not configured_url and not configured_file
-else:
-    legacy = bool(configured_url) and configured_url == expected_url
-    filed = file_ok and not configured_url
-    aligned = configured == "postgres" and (legacy or filed)
-if not aligned:
-    print("store-backend: config.json storage does not match ID42_WORK_STORAGE")
-    raise SystemExit(1)
+if backend == "postgres" and "ID42_WORK_DATABASE_URL" in os.environ and os.environ.get("ID42_WORK_DATABASE_URL", "").strip():
+    # A one-off doctor process may still see the inline URL. The long-running
+    # server drops it after writing the file. Either form can open Postgres.
+    pass
 print("storage-config-ok")
 PY
 then
@@ -285,16 +235,8 @@ then
   fi
   if grep -qx 'storage-config-ok' "$store_out"; then
     good "id42-work storage config matches ID42_WORK_STORAGE"
-  elif grep -qx 'storage-config-absent' "$store_out"; then
-    good "id42-work storage config has no MCP server env to compare"
   else
     bad "id42-work storage config check did not report a result"
-  fi
-  if grep -q '^config-secrets-names=' "$store_out"; then
-    secret_names=$(sed -n 's/^config-secrets-names=//p' "$store_out")
-    echo "WARN: config.json contains inline values for ${secret_names}; prefer *_FILE and render again"
-  elif grep -qx 'config-secrets-clean' "$store_out"; then
-    good "config.json does not contain inline secret values"
   fi
 else
   sed -i 's/\r$//' "$store_out" || true
@@ -305,6 +247,74 @@ else
   fi
 fi
 rm -f "$store_out"
+
+if [[ -n "$container_id" ]]; then
+  secrets_out=$(mktemp)
+  if "${COMPOSE[@]}" exec -T -u 1000 nanobot-gateway /app/.venv/bin/python - <<'PY' | tee "$secrets_out"
+import os
+from pathlib import Path
+
+visible = [path for path in ("/var/lib/id42-work", "/opt/id42-work", "/usr/local/bin/id42-work") if os.path.lexists(path)]
+if visible:
+    print("gateway-visible=" + ",".join(visible))
+    raise SystemExit(1)
+print("gateway-blind")
+config_path = Path("/home/nanobot/.nanobot/config.json")
+if not config_path.is_file():
+    print("config-secrets-absent")
+    raise SystemExit(0)
+text = config_path.read_text(encoding="utf-8", errors="replace")
+names = []
+for name in (
+    "NANOBOT_WEB_TOKEN",
+    "TELEGRAM_BOT_TOKEN",
+    "ID42_WORK_DATABASE_URL",
+    "ID42_POSTGRES_PASSWORD",
+    "ODOO_API_KEY",
+    "GITHUB_TOKEN",
+    "ID42_WORK_WEB_TOKEN",
+):
+    value = os.environ.get(name, "").strip()
+    if len(value) >= 8 and value in text:
+        names.append(name)
+document_ok = True
+try:
+    import json
+    document = json.loads(text)
+except json.JSONDecodeError:
+    document_ok = False
+if document_ok:
+    tools = document.get("tools") if isinstance(document, dict) else None
+    servers = tools.get("mcpServers") if isinstance(tools, dict) else None
+    server = servers.get("id42-work") if isinstance(servers, dict) else None
+    extra = server.get("env") if isinstance(server, dict) else None
+    if isinstance(extra, dict) and extra:
+        names.append("mcp-env")
+if names:
+    print("config-secrets-names=" + ",".join(names))
+else:
+    print("config-secrets-clean")
+PY
+  then
+    sed -i 's/\r$//' "$secrets_out"
+    if grep -qx 'gateway-blind' "$secrets_out"; then
+      good "gateway cannot read the id42-work store"
+    else
+      bad "gateway can see the id42-work store or virtualenv"
+    fi
+    if grep -q '^config-secrets-names=' "$secrets_out"; then
+      secret_names=$(sed -n 's/^config-secrets-names=//p' "$secrets_out")
+      echo "WARN: config.json contains inline values for ${secret_names}; prefer *_FILE and render again"
+    elif grep -qx 'config-secrets-clean' "$secrets_out"; then
+      good "config.json does not contain inline secret values"
+    fi
+  else
+    bad "gateway isolation check failed"
+  fi
+  rm -f "$secrets_out"
+else
+  bad "skipped the gateway isolation check because the gateway is not running"
+fi
 
 pg_container=$("${COMPOSE[@]}" --profile postgres ps -q postgres 2>/dev/null || true)
 if [[ -n "$pg_container" ]]; then
@@ -336,10 +346,10 @@ PY
 ) || expected_works=""
 if [[ -z "$expected_works" ]]; then
   bad "could not compute the configured id42-work ids"
-elif id42_gateway_run "$ENV_FILE" "$ROOT" --rm --no-deps -T --user 1000 \
+elif id42_work_run "$ENV_FILE" "$ROOT" --rm --no-deps -T --user id42work \
   --entrypoint /app/.venv/bin/python \
   -e "ID42_EXPECTED_WORKS=${expected_works}" \
-  nanobot-gateway - <"$ROOT/scripts/lib/mcp_probe.py" | tee "$probe_out"
+  id42-work - <"$ROOT/scripts/lib/mcp_probe.py" | tee "$probe_out"
 then
   sed -i 's/\r$//' "$probe_out"
   expected_pages=$(python3 -c 'import sys; print(len([item for item in sys.argv[1].split(",") if item]))' "$expected_works")
@@ -363,13 +373,36 @@ else
 fi
 rm -f "$probe_out"
 
+if [[ -n "$container_id" ]]; then
+  socket_out=$(mktemp)
+  if "${COMPOSE[@]}" exec -T \
+    -e ID42_MCP_COMMAND="/app/.venv/bin/python -m id42_agent.mcp_bridge" \
+    -e "ID42_EXPECTED_WORKS=${expected_works}" \
+    nanobot-gateway \
+    setpriv --reuid=nanobot --regid=nanobot --init-groups \
+    /app/.venv/bin/python - <"$ROOT/scripts/lib/mcp_probe.py" | tee "$socket_out"
+  then
+    sed -i 's/\r$//' "$socket_out"
+    if grep -q "mcp-stdio-ok" "$socket_out"; then
+      good "gateway reached id42-work over the socket"
+    else
+      bad "gateway socket probe did not complete the MCP handshake"
+    fi
+  else
+    bad "gateway could not reach id42-work over the socket"
+  fi
+  rm -f "$socket_out"
+else
+  bad "skipped the socket probe because the gateway is not running"
+fi
+
 key_path=$(id42_authority_key_path "$ENV_FILE")
 key_out=$(mktemp)
-if id42_gateway_run "$ENV_FILE" "$ROOT" --rm --no-deps -T --user 1000 \
+if id42_work_run "$ENV_FILE" "$ROOT" --rm --no-deps -T --user id42work \
   --entrypoint /opt/id42-work/venv/bin/python \
   -e "PYTHONPATH=/opt/id42-agent" \
   -e "ID42_WORK_AUTHORITY_KEY_PATH=${key_path}" \
-  nanobot-gateway - <<'PY' | tee "$key_out"
+  id42-work - <<'PY' | tee "$key_out"
 import json
 import os
 import stat
@@ -420,7 +453,7 @@ mode = stat.S_IMODE(info.st_mode)
 if mode != 0o600:
     raise SystemExit(f"authority key file mode is {mode:03o}")
 if info.st_uid != os.getuid():
-    raise SystemExit("authority key file is not owned by the gateway user")
+    raise SystemExit("authority key file is not owned by the work user")
 print("key-present")
 PY
 then
@@ -460,7 +493,7 @@ if [[ -n "$container_id" ]]; then
   fi
   # Keep in sync with the Dockerfile default for ID42_WORK_REF.
   expected_pin=2db8eaf27c896b5fa9c48e90a511b82171c0cfca
-  pin=$("${COMPOSE[@]}" exec -T -u 1000 nanobot-gateway /bin/sh -c 'cat /opt/id42-agent/ID42_WORK_REF' 2>/dev/null || true)
+  pin=$("${COMPOSE[@]}" exec -T -u id42work id42-work /bin/sh -c 'cat /opt/id42-agent/ID42_WORK_REF' 2>/dev/null || true)
   pin=${pin//$'\r'/}
   pin=${pin//$'\n'/}
   if [[ "$pin" != "$expected_pin" ]]; then
@@ -471,8 +504,8 @@ if [[ -n "$container_id" ]]; then
   # Keep in sync with the Dockerfile defaults.
   expected_odoo_pin=3797544d8a3580657548d000110915578efe87c3
   expected_github_pin=2e2a23d8f64d6c2313523bbf7ee24554fb3a4cb3
-  odoo_pin=$("${COMPOSE[@]}" exec -T -u 1000 nanobot-gateway /bin/sh -c 'cat /opt/id42-agent/ID42_WORK_ODOO_REF' 2>/dev/null || true)
-  github_pin=$("${COMPOSE[@]}" exec -T -u 1000 nanobot-gateway /bin/sh -c 'cat /opt/id42-agent/ID42_WORK_GITHUB_REF' 2>/dev/null || true)
+  odoo_pin=$("${COMPOSE[@]}" exec -T -u id42work id42-work /bin/sh -c 'cat /opt/id42-agent/ID42_WORK_ODOO_REF' 2>/dev/null || true)
+  github_pin=$("${COMPOSE[@]}" exec -T -u id42work id42-work /bin/sh -c 'cat /opt/id42-agent/ID42_WORK_GITHUB_REF' 2>/dev/null || true)
   odoo_pin=${odoo_pin//$'\r'/}
   odoo_pin=${odoo_pin//$'\n'/}
   github_pin=${github_pin//$'\r'/}
@@ -489,7 +522,7 @@ if [[ -n "$container_id" ]]; then
   fi
 
   help_out=$(mktemp)
-  if "${COMPOSE[@]}" exec -T -u 1000 nanobot-gateway \
+  if "${COMPOSE[@]}" exec -T -u id42work id42-work \
     /usr/local/bin/id42-work approvals approve --help >"$help_out" 2>&1 \
     && grep -q -- '--factory' "$help_out" \
     && grep -q -- '--actor' "$help_out" \
@@ -506,7 +539,7 @@ if [[ -n "$container_id" ]]; then
   rm -f "$help_out"
 
   help_out=$(mktemp)
-  if "${COMPOSE[@]}" exec -T -u 1000 nanobot-gateway \
+  if "${COMPOSE[@]}" exec -T -u id42work id42-work \
     /usr/local/bin/id42-work reconcile abandon --help >"$help_out" 2>&1 \
     && grep -q -- '--factory' "$help_out" \
     && grep -q -- '--actor' "$help_out" \
@@ -522,7 +555,7 @@ if [[ -n "$container_id" ]]; then
   rm -f "$help_out"
 
   help_out=$(mktemp)
-  if "${COMPOSE[@]}" exec -T -u 1000 nanobot-gateway \
+  if "${COMPOSE[@]}" exec -T -u id42work id42-work \
     /usr/local/bin/id42-work web serve --help >"$help_out" 2>&1 \
     && grep -q -- '--factory' "$help_out" \
     && grep -q -- '--token-file' "$help_out" \
@@ -581,7 +614,7 @@ PY
     if "${COMPOSE[@]}" exec -T -u 1000 nanobot-gateway /app/.venv/bin/python - \
       assert-mcp --enabled "$work_enabled" <"$CONFIG_PY"
     then
-      good "id42-work config is stdio-only"
+      good "id42-work config is the socket bridge"
     else
       bad "id42-work config check failed"
     fi
